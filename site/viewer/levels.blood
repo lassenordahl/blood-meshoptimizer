@@ -1,0 +1,74 @@
+/// Levels of detail: the mask five times, each with half the triangles of the one before.
+namespace viewer
+
+pub struct Levels {
+    priv full: Mesh
+    priv start: Vec<u32>
+    priv levels: Vec<blood_meshoptimizer.Simplified> = []
+    priv camera: Camera = Camera { turn: FRONT, tilt: 0.06 }
+    priv corners: Vec<math.Vec3> = []
+    priv picture: Picture = Picture {}
+}
+
+@export("levels_new")
+pub fn levels_new(data: [u8]) -> u64 {
+    let full = Mesh.unpack(data)
+    let start = reduced(full, 24000)
+    std.hot.box_new<Levels>(Levels { full, start })
+}
+
+@export("levels_resize")
+pub fn levels_resize(view: u64, width: u32, height: u32, cell: u32) {
+    std.hot.with_box_mut<Levels, ()>(view) { mut s =>
+        s.picture.resize(width.to_u64(), height.to_u64(), cell.to_u64())
+        s.picture.edge = 0.12
+    }
+}
+
+@export("levels_orbit")
+pub fn levels_orbit(view: u64, turn: f32, tilt: f32) {
+    std.hot.with_box_mut<Levels, ()>(view) { mut s => s.camera.orbit(turn, tilt) }
+}
+
+@export("levels_cut")
+pub fn levels_cut(view: u64) {
+    std.hot.with_box_mut<Levels, ()>(view) { mut s =>
+        let done: Option<()> = try { s.levels = blood_meshoptimizer.lods(s.full.points, s.start, 5)? }
+        let _ = done
+    }
+}
+
+/// `what` is a level, for its number of triangles, or 10 more than that, for its error in millionths.
+@export("levels_count")
+pub fn levels_count(view: u64, what: u32) -> u32 {
+    std.hot.with_box_mut<Levels, u32>(view) { mut s =>
+        let level = (what % 10).to_u64()
+        if level >= s.levels.len() { 0 } else if what >= 10 { (s.levels[level].error * 1000000.0).to_u32() } else { (s.levels[level].indices.len() / 3).to_u32() }
+    }
+}
+
+@export("levels_paint")
+pub fn levels_paint(view: u64, mut out: [u8]) {
+    let s = std.hot.box_take<Levels>(view)
+    let (wide, tall) = (s.picture.wide.to_f32(), s.picture.tall.to_f32())
+    // All in one row, or three and two. A wide window keeps them inside the width of the page.
+    let across: u64 = if wide > tall * 1.7 { 5 } else { 3 }
+    let down = (4 + across) / across
+    let room = wide.min(tall * 3.4)
+    let (step, row) = (room / across.to_f32(), tall / down.to_f32())
+    s.camera.size = (step * 1.12).min(row * 0.88)
+    s.picture.clear()
+    // Once to fill them, and once for the edges, which go on top of the finished picture.
+    for pass in 0..2 {
+        for i in 0..s.levels.len() {
+            let line = i / across
+            let count = if line == 0 { across } else { 5 - across }
+            s.camera.x = wide * 0.5 + ((i % across).to_f32() + 0.5 - count.to_f32() * 0.5) * step
+            s.camera.y = (line.to_f32() + 0.5) * row
+            s.camera.project(s.full.points, mut s.corners)
+            if pass == 0 { fill_mesh(mut s.picture, s.camera, s.corners, s.levels[i].indices) { _ => 1.0 } } else { draw_edges(s.picture, s.corners, s.levels[i].indices, 0.6, mut out) }
+        }
+        if pass == 0 { s.picture.develop(mut out) }
+    }
+    std.hot.box_put<Levels>(view, move s)
+}

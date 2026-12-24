@@ -1,0 +1,140 @@
+/// Merging duplicate vertices, and moving vertices around. Ported from meshoptimizer 1.3.
+namespace blood_meshoptimizer
+
+/// Where each vertex goes. Use it to rewrite the indices, and every buffer of vertices.
+pub struct Remap {
+    /// The new index of each vertex, or `UNUSED`.
+    pub table: Vec<u32>
+    /// How many vertices are left.
+    pub count: u64
+}
+
+/// The value in `Remap.table` for a vertex that no triangle uses.
+pub const UNUSED: u32 = 4294967295
+
+/// The indices after the remap.
+pub fn Remap.indices(r: Remap, indices: [u32]) -> Vec<u32> { [r.table[at(i)] for i in indices] }
+
+/// The vertices after the remap. Call it once for each buffer. Unused vertices are dropped.
+///
+/// ```blood
+/// let remap = blood_meshoptimizer.optimize_vertex_fetch(points.len(), indices)?
+/// let new_indices = remap.indices(indices)
+/// let new_points = remap.vertices(points)
+/// ```
+pub fn Remap.vertices<T: std.Copy>(r: Remap, vertices: [T]) -> Vec<T> requires vertices.len() == r.table.len() {
+    if r.count == 0 { return [] }
+    let out: Vec<T> = Vec.filled(r.count, vertices[0].clone())
+    for i in 0..vertices.len() {
+        if r.table[i] != UNUSED { out[at(r.table[i])] = vertices[i] }
+    }
+    out
+}
+
+/// Numbers the vertices in the order the triangles use them, so that the GPU reads memory in order. Do this last,
+/// after the triangles are in their final order.
+///
+/// If several levels of detail share the vertices, call it once with the indices of all levels in one list, the one
+/// with the fewest triangles first. A remap made from one level drops the vertices that only the others use, and
+/// `Remap.indices` returns `UNUSED` for them.
+///
+/// ```blood
+/// let remap = blood_meshoptimizer.optimize_vertex_fetch(points.len(), indices)?
+/// ```
+pub fn optimize_vertex_fetch(vertices: u64, indices: [u32]) -> Remap fails { Error } {
+    inspect(vertices, indices)?
+    let table: Vec<u32> = Vec.filled(vertices, UNUSED)
+    let to = table.view_of_mut()
+    let count: u32 = 0
+    for i in indices {
+        if to[at(i)] == UNUSED {
+            to[at(i)] = count
+            count += 1
+        }
+    }
+    Remap { table, count: count.to_u64() }
+}
+
+/// Merges vertices with exactly the same position. Vertices that are only nearly the same stay separate: round the
+/// points first to merge those. For meshes from files such as STL, where every triangle has its
+/// own three vertices, `indices` can be empty, which stands for 0, 1, 2 and so on.
+///
+/// ```blood
+/// let remap = blood_meshoptimizer.weld(corners, [])?
+/// let points = remap.vertices(corners)
+/// let indices = remap.table
+/// ```
+@overflow(wrap)
+pub fn weld(points: [math.Vec3], indices: [u32]) -> Remap fails { Error } {
+    inspect(points.len(), indices)?
+    merge(points.len(), indices, { v =>
+        hash_point(points[v].x, points[v].y, points[v].z)
+    }, { a, b =>
+        let p = points[a]
+        let q = points[b]
+        p.x == q.x && p.y == q.y && p.z == q.z
+    })
+}
+
+/// Merges vertices that are the same in every one of `words` numbers, for vertices with normals, colors or texture
+/// coordinates. `word(vertex, k)` returns number `k` of a vertex: use `to_bits()` for an `f32`.
+///
+/// ```blood
+/// let remap = blood_meshoptimizer.weld_with(vertices.len(), indices, 5) { v, k => vertices[v][k].to_bits() }?
+/// ```
+@overflow(wrap)
+pub fn weld_with(vertices: u64, indices: [u32], words: u64, word: (u64, u64) -> u32) -> Remap fails { Error } {
+    inspect(vertices, indices)?
+    merge(vertices, indices, { v =>
+        let h: u32 = 0
+        for k in 0..words { h = mix(h, word(v, k)) }
+        h
+    }, { a, b =>
+        let same = true
+        for k in 0..words { same = same && word(a, k) == word(b, k) }
+        same
+    })
+}
+
+// One step of MurmurHash2.
+@overflow(wrap)
+@inline(always)
+priv fn mix(h: u32, x: u32) -> u32 {
+    let k = x * 1540483477
+    (h * 1540483477) ^ ((k ^ k >> 24) * 1540483477)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn merge(vertices: u64, indices: [u32], hash: u64 -> u32, same: (u64, u64) -> bool) -> Remap {
+    let size: u64 = 1
+    while size < vertices + vertices / 4 { size *= 2 }
+    let slots_of: Vec<u32> = Vec.filled(size, NONE)
+    let table: Vec<u32> = Vec.filled(vertices, UNUSED)
+    let slots = slots_of.view_of_mut()
+    let to = table.view_of_mut()
+    let count: u32 = 0
+    let all = indices.is_empty()
+    for i in 0..if all { vertices } else { indices.len() } {
+        let v = if all { i } else { at(indices[i]) }
+        if to[v] != UNUSED { continue }
+        let slot = hash(v).to_u64() & (size - 1)
+        let step: u64 = 0
+        loop {
+            let other = slots[slot]
+            if other == NONE {
+                slots[slot] = v.to_u32()
+                to[v] = count
+                count += 1
+                break
+            }
+            if same(at(other), v) {
+                to[v] = to[at(other)]
+                break
+            }
+            step += 1
+            slot = (slot + step) & (size - 1)
+        }
+    }
+    Remap { table, count: count.to_u64() }
+}

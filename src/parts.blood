@@ -1,0 +1,81 @@
+/// Separate parts of a mesh, for `Options.prune`. Ported from meshoptimizer 1.3.
+namespace blood_meshoptimizer
+
+// Numbers the connected parts, and writes the part of each vertex. Returns how many there are.
+priv fn find_parts(mut parts: [u32], indices: [u32], first: [u32]) -> u64 {
+    for i in 0..parts.len() { parts[i] = i.to_u32() }
+    for t in 0..indices.len() / 3 {
+        for e in 0..3 {
+            let a = root_of(mut parts, first[at(indices[t * 3 + e])])
+            let b = root_of(mut parts, first[at(indices[t * 3 + (e + 1) % 3])])
+            // The root of a part is its lowest vertex.
+            if a != b { parts[at(std.num.max(a, b))] = std.num.min(a, b) }
+        }
+    }
+    for i in 0..parts.len() {
+        if at(first[i]) == i { parts[i] = root_of(mut parts, i.to_u32()) }
+    }
+    let count: u32 = 0
+    for i in 0..parts.len() {
+        if at(first[i]) != i {
+            parts[i] = parts[at(first[i])]
+        } else if at(parts[i]) != i {
+            parts[i] = parts[at(parts[i])]
+        } else {
+            parts[i] = count
+            count += 1
+        }
+    }
+    count.to_u64()
+}
+
+priv fn root_of(mut parts: [u32], start: u32) -> u32 {
+    let v = start
+    while parts[at(v)] != v {
+        let up = parts[at(parts[at(v)])]
+        parts[at(v)] = up
+        v = up
+    }
+    v
+}
+
+@derive(Copy)
+priv struct Sphere { priv center: Point = Point {}, priv count: f32 = 0.0 }
+
+// The squared radius of a sphere around each part.
+priv fn measure_parts(mut errors: [f32], mut spheres: [Sphere], parts: [u32], points: [Point], order: [u32]) {
+    spheres.fill(Sphere {})
+    for j in 0..points.len() {
+        // This adds up floats, so it goes by the order that the vertices came in.
+        let i = if order.len() > 0 { at(order[j]) } else { j }
+        let p = points[i]
+        let s = spheres[at(parts[i])]
+        spheres[at(parts[i])] = Sphere { center: Point { x: s.center.x + p.x, y: s.center.y + p.y, z: s.center.z + p.z }, count: s.count + 1.0 }
+    }
+    for i in 0..errors.len() {
+        let s = spheres[i]
+        let r: f32 = if s.count == 0.0 { 0.0 } else { 1.0 / s.count }
+        spheres[i] = Sphere { center: Point { x: s.center.x * r, y: s.center.y * r, z: s.center.z * r }, count: 0.0 }
+        errors[i] = 0.0
+    }
+    for i in 0..points.len() {
+        let d = minus(points[i], spheres[at(parts[i])].center)
+        errors[at(parts[i])] = std.num.max(errors[at(parts[i])], dot(d, d))
+    }
+}
+
+// Removes the parts whose error is at most `cutoff`. Returns the number of indices left, and the smallest error of
+// the parts that remain.
+priv fn prune_parts(mut indices: [u32], parts: [u32], errors: [f32], cutoff: f32, mut order: Vec<u32>, sorted: bool) -> (u64, f32) {
+    let kept: u64 = 0
+    let next = std.f32.MAX
+    for t in 0..indices.len() / 3 {
+        let error = errors[at(parts[at(indices[t * 3])])]
+        if error <= cutoff { continue }
+        next = std.num.min(next, error)
+        if sorted { order[kept / 3] = order[t] }
+        for e in 0..3 { indices[kept + e] = indices[t * 3 + e] }
+        kept += 3
+    }
+    (kept, next)
+}

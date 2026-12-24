@@ -1,0 +1,91 @@
+/// The order of the triangles: the mask drawn triangle by triangle, in a random order and in the order of
+/// `optimize_vertex_cache`.
+namespace viewer
+
+pub struct Order {
+    priv full: Mesh
+    priv random: Vec<u32>
+    priv ordered: Vec<u32> = []
+    // How much of it is drawn, from 0 to 1.
+    priv part: f32 = 1.0
+    priv camera: Camera = Camera { turn: FRONT, tilt: 0.06 }
+    priv corners: Vec<math.Vec3> = []
+    priv picture: Picture = Picture {}
+}
+
+@export("order_new")
+pub fn order_new(data: [u8]) -> u64 {
+    let full = Mesh.unpack(data)
+    let list = reduced(full, 6000)
+    // Swaps every triangle with a random one before it.
+    let seed: u64 = 1
+    let t = list.len() / 3
+    while t > 1 {
+        t -= 1
+        seed = seed * 48271 % 2147483647
+        let other = seed % (t + 1)
+        for k in 0..3 { list.swap(t * 3 + k, other * 3 + k) }
+    }
+    std.hot.box_new<Order>(Order { full, random: list })
+}
+
+@export("order_resize")
+pub fn order_resize(view: u64, width: u32, height: u32, cell: u32) {
+    std.hot.with_box_mut<Order, ()>(view) { mut s =>
+        s.picture.resize(width.to_u64(), height.to_u64(), cell.to_u64())
+        s.picture.edge = 0.12
+    }
+}
+
+@export("order_orbit")
+pub fn order_orbit(view: u64, turn: f32, tilt: f32) {
+    std.hot.with_box_mut<Order, ()>(view) { mut s => s.camera.orbit(turn, tilt) }
+}
+
+@export("order_cut")
+pub fn order_cut(view: u64) {
+    std.hot.with_box_mut<Order, ()>(view) { mut s =>
+        let done: Option<()> = try { s.ordered = blood_meshoptimizer.optimize_vertex_cache(s.full.points.len(), s.random)? }
+        let _ = done
+    }
+}
+
+/// Draws for 9 seconds, then shows the whole mask for 3.
+@export("order_move")
+pub fn order_move(view: u64, seconds: f32) {
+    std.hot.with_box_mut<Order, ()>(view) { mut s => s.part = (seconds % 12.0 / 9.0).min(1.0) }
+}
+
+/// 0 is the number of triangles. 1 and 2 are the transformed vertices in both orders, in thousandths per triangle.
+@export("order_count")
+pub fn order_count(view: u64, what: u32) -> u32 {
+    std.hot.with_box_mut<Order, u32>(view) { mut s =>
+        let stats: Option<blood_meshoptimizer.CacheStats> = try { blood_meshoptimizer.analyze_vertex_cache(s.full.points.len(), if what == 1 { s.random } else { s.ordered })? }
+        if what == 0 { (s.random.len() / 3).to_u32() } else if stats is .Some(found) { (found.per_triangle * 1000.0).round().to_u32() } else { 0 }
+    }
+}
+
+@export("order_paint")
+pub fn order_paint(view: u64, mut out: [u8]) {
+    let s = std.hot.box_take<Order>(view)
+    let (wide, tall) = (s.picture.wide.to_f32(), s.picture.tall.to_f32())
+    let half = (wide * 0.5).min(tall * 1.1)
+    s.camera.size = (tall * 0.86).min(wide * 0.56)
+    s.camera.y = tall * 0.5
+    s.picture.clear()
+    let shown = (s.random.len() / 3).to_f32() * s.part
+    let last = shown.to_u64()
+    // The newest triangles are brighter.
+    let new = if s.part < 1.0 { last - std.num.min(last, 90) } else { last }
+    for pass in 0..2 {
+        for side in 0..2 {
+            s.camera.x = wide * 0.5 + (side.to_f32() - 0.5) * half
+            s.camera.project(s.full.points, mut s.corners)
+            let list = if side == 0 { s.random.view_of() } else { s.ordered.view_of() }
+            // The rest is dark.
+            if pass == 0 { fill_mesh(mut s.picture, s.camera, s.corners, list) { t => if t >= last { 0.16 } else if t >= new { 2.2 } else { 0.8 } } } else { draw_edges(s.picture, s.corners, list[0..last * 3], 0.45, mut out) }
+        }
+        if pass == 0 { s.picture.develop(mut out) }
+    }
+    std.hot.box_put<Order>(view, move s)
+}

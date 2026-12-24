@@ -1,0 +1,71 @@
+/// The docs page: its menu and its sections.
+namespace site
+
+// Splits Markdown before each heading.
+priv fn sections(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    let in_code = false
+    for line in text.lines() {
+        if line.starts_with("```") { in_code = !in_code }
+        if !in_code && (line.starts_with("## ") || line.starts_with("### ")) {
+            if !part.trim().is_empty() { out.push(part) }
+            part = ""
+        }
+        part.push("$line\n")
+    }
+    out.push(part)
+    out
+}
+
+// A heading's words, without the link if it is one.
+priv fn heading(section: str) -> str {
+    let words = section.lines()[0].replace("#", "").trim().clone()
+    if words.starts_with("[") { words.split("](")[0].replace("[", "") } else { words }
+}
+
+// Links to every section. The API's entries sit under their headings.
+priv fn menu(docs: str) -> str {
+    let out = ""
+    for part in sections(docs) {
+        let name = heading(part)
+        let kind = if part.starts_with("### ") { " class=\"entry\"" } else { "" }
+        out.push("<a$kind href=\"#${std.text.ascii_lower_str(name).replace(".", "").replace(" ", "-")}\">$name</a>\n")
+    }
+    out
+}
+
+priv fn article(docs: str) -> str {
+    let out = ""
+    for part in sections(docs) { out.push("<section>\n<div>\n${section_html(part)}</div>\n</section>\n") }
+    out
+}
+
+// A section as HTML. `md` would put a linked heading's address in its id, so the link goes in after.
+priv fn section_html(section: str) -> str {
+    let first = section.lines()[0].clone()
+    if !first.contains("](") { return html(section) }
+    let name = heading(section)
+    let link = first.split("](")[1].replace(")", "")
+    html(section.replace(first, "## $name")).replace(">$name</h2>", "><a href=\"$link\">$name</a></h2>")
+}
+
+// Markdown to HTML, with the Blood in it highlighted.
+priv fn html(text: str) -> str {
+    let out = ""
+    let part = ""
+    let in_blood = false
+    for line in text.lines() {
+        if !in_blood && line == "```blood" {
+            out.push(md.to_html_with(part, md.Options.plain()))
+            part = ""
+            in_blood = true
+        } else if in_blood && line == "```" {
+            out.push(highlight(part))
+            part = ""
+            in_blood = false
+        } else { part.push("$line\n") }
+    }
+    out.push(md.to_html_with(part, md.Options.plain()))
+    out
+}

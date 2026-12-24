@@ -1,0 +1,117 @@
+/// Every example in the `///` comments, so that they keep compiling. The site build checks that each of their
+/// lines is in here.
+namespace shapes.docs
+
+priv struct Mesh { points: Vec<math.Vec3>, indices: Vec<u32> }
+
+// A bumpy grid with 2 * `side` * `side` triangles.
+priv fn bumps(side: u64) -> Mesh {
+    let points: Vec<math.Vec3> = []
+    let indices: Vec<u32> = []
+    let row = side + 1
+    for i in 0..row * row {
+        let (x, y) = ((i % row).to_f32(), (i / row).to_f32())
+        points.push(math.Vec3.new(x, y, std.f32.sin(x * 0.3) * std.f32.cos(y * 0.3)))
+        if i % row == side || i / row == side { continue }
+        for corner in [i, i + 1, i + row + 1, i, i + row + 1, i + row] { indices.push(corner.to_u32()) }
+    }
+    Mesh { points, indices }
+}
+
+priv fn draw(points: [math.Vec3], indices: [u32]) needs { std.test.Asserts } {
+    assert indices.len() > 0 && indices.len() % 3 == 0
+    for i in indices { assert i.to_u64() < points.len() }
+}
+
+priv fn upload(indices: [u32], error: f32) needs { std.test.Asserts } {
+    assert indices.len() > 0
+    assert error >= 0.0 && error < 0.2
+}
+
+test "the examples for simplifying" {
+    let mesh = bumps(30)
+    let (points, indices) = (mesh.points.clone(), mesh.indices.clone())
+    {
+        let small = blood_meshoptimizer.simplify(points, indices, 1000)?
+        draw(points, small.indices)
+        assert small.indices.len() / 3 <= 1000
+    }
+    let options = blood_meshoptimizer.Options { max_error: 0.01, lock_border: true }
+    let small = blood_meshoptimizer.simplify(points, indices, 1000, options)?
+    assert small.error <= 0.01
+    for level in blood_meshoptimizer.lods(points, indices, 5)? { upload(level.indices, level.error) }
+
+    let meshes: Vec<Mesh> = [bumps(20), bumps(30)]
+    let simplifier = blood_meshoptimizer.Simplifier.new()
+    for mesh in meshes {
+        let indices = simplifier.simplify(mesh.points, mesh.indices, mesh.indices.len() / 6)?
+        draw(mesh.points, indices)
+    }
+
+    let vertices: Vec<[f32; 6]> = [[p.x, p.y, p.z, 0.0, 0.0, 1.0] for p in points]
+    simplifier.simplify_with(vertices.len(), indices, 1000, [1.0, 1.0, 1.0], [], blood_meshoptimizer.Options {}) { vertex, k =>
+        vertices[vertex][k]
+    }?
+    {
+        let indices = simplifier.indices()
+        draw(points, indices)
+    }
+    let locks = [0u8 for _ in vertices]
+    locks[7] = blood_meshoptimizer.LOCK
+    simplifier.simplify_with(vertices.len(), indices, 1000, [1.0, 1.0, 1.0], locks, blood_meshoptimizer.Options {}) { vertex, k =>
+        vertices[vertex][k]
+    }?
+    assert simplifier.indices().to_vec().contains(7)
+}
+
+test "the examples for ordering" {
+    let mesh = bumps(30)
+    let (points, indices) = (mesh.points.clone(), mesh.indices.clone())
+    let before = blood_meshoptimizer.analyze_vertex_cache(points.len(), indices)?
+    {
+        let faster = blood_meshoptimizer.optimize_vertex_cache(points.len(), indices)?
+        let stats = blood_meshoptimizer.analyze_vertex_cache(points.len(), faster)?
+        assert stats.per_triangle < before.per_triangle
+    }
+    let faster = blood_meshoptimizer.optimize_overdraw(points, indices)?
+    assert faster.len() == indices.len()
+    let stats = blood_meshoptimizer.analyze_vertex_cache(points.len(), indices)?
+    assert stats == before
+    {
+        let stats = blood_meshoptimizer.analyze_vertex_fetch(points.len(), indices, 12)?
+        assert stats.overfetch >= 1.0
+    }
+    let remap = blood_meshoptimizer.optimize_vertex_fetch(points.len(), indices)?
+    let new_indices = remap.indices(indices)
+    let new_points = remap.vertices(points)
+    draw(new_points, new_indices)
+    assert new_points[new_indices[7].to_u64()] == points[indices[7].to_u64()]
+}
+
+test "the examples for welding" {
+    let mesh = bumps(10)
+    let corners = [mesh.points[i.to_u64()] for i in mesh.indices]
+    {
+        let remap = blood_meshoptimizer.weld(corners, [])?
+        let points = remap.vertices(corners)
+        let indices = remap.table
+        assert points.len() == mesh.points.len()
+        draw(points, indices)
+    }
+    let vertices: Vec<[f32; 5]> = [[p.x, p.y, p.z, 0.5, p.x] for p in corners]
+    let indices = [i.to_u32() for i in 0..corners.len()]
+    let remap = blood_meshoptimizer.weld_with(vertices.len(), indices, 5) { v, k => vertices[v][k].to_bits() }?
+    assert remap.count == mesh.points.len()
+}
+
+test "the code on the front page" {
+    let mesh = bumps(40)
+    let levels = blood_meshoptimizer.lods(mesh.points, mesh.indices, 5)?
+    assert levels.len() == 5
+    assert shapes.pick(levels, 1.0) == 4
+    assert shapes.pick(levels, 1000000.0) == 0
+    let ready = shapes.prepare(shapes.Mesh { points: mesh.points.clone(), indices: mesh.indices.clone() })?
+    draw(ready.points, ready.indices)
+    assert ready.indices.len() == mesh.indices.len()
+    assert ready.indices[0] == 0
+}

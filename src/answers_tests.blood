@@ -1,0 +1,303 @@
+/// Answers worked out by hand, and everything that can be wrong with the input.
+namespace blood_meshoptimizer.tests
+
+priv const EVERY: blood_meshoptimizer.Options = blood_meshoptimizer.Options {}
+
+// A sheet of `w` by `h` squares, each split in two, seen from above.
+priv fn sheet(w: u64, h: u64, height: (u64, u64) -> f32) -> (Vec<math.Vec3>, Vec<u32>) {
+    let points: Vec<math.Vec3> = []
+    let indices: Vec<u32> = []
+    for y in 0..h + 1 {
+        for x in 0..w + 1 { points.push(math.Vec3.new(x.to_f32(), y.to_f32(), height(x, y))) }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let a = (y * (w + 1) + x).to_u32()
+            let c = a + w.to_u32() + 1
+            for i in [a, a + 1, c, a + 1, c + 1, c] { indices.push(i) }
+        }
+    }
+    (points, indices)
+}
+
+// The corners of a cube with sides of 1, and 12 triangles that face outward.
+priv fn cube() -> (Vec<math.Vec3>, Vec<u32>) {
+    let points = [math.Vec3.new((i & 1).to_f32(), (i >> 1 & 1).to_f32(), (i >> 2).to_f32()) for i in 0..8u32]
+    (points, [0u32, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5])
+}
+
+priv fn at(i: u32) -> u64 { i.to_u64() }
+
+// Twice the area of the triangles, seen from above. Triangles that face down count as negative.
+priv fn twice_area(points: [math.Vec3], indices: [u32]) -> f64 {
+    let sum: f64 = 0.0
+    for t in 0..indices.len() / 3 {
+        let (a, b, c) = (points[at(indices[t * 3])], points[at(indices[t * 3 + 1])], points[at(indices[t * 3 + 2])])
+        sum += ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).to_f64()
+    }
+    sum
+}
+
+test "a flat square needs only two triangles, and has no error" {
+    let (points, indices) = sheet(12, 12, { _, _ => 0.0 })
+    let small = blood_meshoptimizer.simplify(points, indices, 2, blood_meshoptimizer.Options { max_error: 0.001 })?
+    assert small.indices.len() == 6
+    assert small.error < 0.001
+    assert twice_area(points, small.indices) == 288.0
+    // They can only be the four corners.
+    for i in small.indices { assert i == 0 || i == 12 || i == 156 || i == 168 }
+}
+
+test "the error of removing the tip of a roof is its height" {
+    // Four triangles around a tip at 0.5, on a square with sides of 4. Both ways to remove it are to a corner, and
+    // the limit decides if that is allowed.
+    let points = [math.Vec3.new(0.0, 0.0, 0.0), math.Vec3.new(4.0, 0.0, 0.0), math.Vec3.new(4.0, 4.0, 0.0), math.Vec3.new(0.0, 4.0, 0.0), math.Vec3.new(2.0, 2.0, 0.5)]
+    let indices: Vec<u32> = [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]
+    let kept = blood_meshoptimizer.simplify(points, indices, 2, blood_meshoptimizer.Options { max_error: 0.01 })?
+    assert kept.indices == indices
+    let gone = blood_meshoptimizer.simplify(points, indices, 2)?
+    assert gone.indices.len() == 6 && !gone.indices.contains(4)
+    let real = blood_meshoptimizer.simplify(points, indices, 2, blood_meshoptimizer.Options { absolute_error: true })?
+    // Every triangle leans the same way, and a corner is 0.5 * cos(lean) * 2 from two of the four planes. The error is
+    // the root of the mean of the squares.
+    let lean = 2.0f32 / (2.0f32 * 2.0 + 0.5 * 0.5).sqrt()
+    let expected = (0.5 * (1.0 * lean) * (1.0 * lean)).sqrt()
+    assert (real.error - expected).abs() < 0.01
+    assert (gone.error * 4.0 - real.error).abs() < 0.00001
+}
+
+test "a mesh that is small enough already comes back as it was" {
+    let (points, indices) = cube()
+    for target in [12u64, 13, 1000000, 6148914691236517205] {
+        let same = blood_meshoptimizer.simplify(points, indices, target)?
+        assert same.indices == indices && same.error == 0.0
+    }
+}
+
+test "the corners of a cube stay until the error allows more" {
+    let (points, indices) = cube()
+    assert blood_meshoptimizer.simplify(points, indices, 0, blood_meshoptimizer.Options { max_error: 0.1 })?.indices == indices
+    assert blood_meshoptimizer.simplify(points, indices, 4)?.indices.len() < 36
+}
+
+test "nothing in, nothing out" {
+    let s = blood_meshoptimizer.Simplifier.new()
+    assert s.simplify([], [], 0)?.is_empty()
+    assert s.simplify([math.Vec3.ZERO], [], 5)?.is_empty()
+    assert blood_meshoptimizer.lods([], [], 3)?.len() == 1
+    assert blood_meshoptimizer.lods([], [], 0)?.is_empty()
+    assert blood_meshoptimizer.optimize_vertex_cache(0, [])?.is_empty()
+    assert blood_meshoptimizer.optimize_overdraw([], [])?.is_empty()
+    assert blood_meshoptimizer.optimize_vertex_fetch(3, [])?.count == 0
+    assert blood_meshoptimizer.weld([], [])?.count == 0
+    let none = blood_meshoptimizer.optimize_vertex_fetch(1, [])?
+    assert none.vertices([math.Vec3.ZERO]).is_empty() && none.indices([]).is_empty()
+    assert blood_meshoptimizer.analyze_vertex_cache(0, [])?.per_triangle == 0.0
+}
+
+priv fn error(p: [math.Vec3], i: [u32], o: blood_meshoptimizer.Options) -> Option<blood_meshoptimizer.Error> {
+    let r = try blood_meshoptimizer.simplify(p, i, 0, o)
+    r.err()
+}
+
+test "bad input is refused, and says where it is" {
+    let points = [math.Vec3.ZERO, math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0)]
+    assert error(points, [0, 1], EVERY) == .Some(blood_meshoptimizer.Error.IncompleteTriangle)
+    assert error(points, [0, 1, 3], EVERY) == .Some(blood_meshoptimizer.Error.IndexOutOfRange { at: 2 })
+    assert error(points, [0, 4294967295, 7], EVERY) == .Some(blood_meshoptimizer.Error.IndexOutOfRange { at: 1 })
+    assert error([], [0, 0, 0], EVERY) == .Some(blood_meshoptimizer.Error.IndexOutOfRange { at: 0 })
+    for x in [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY] {
+        for bad in [math.Vec3.new(x, 0.0, 0.0), math.Vec3.new(0.0, x, 0.0), math.Vec3.new(0.0, 0.0, x)] {
+            assert error([points[0], points[1], bad], [0, 1, 2], EVERY) == .Some(blood_meshoptimizer.Error.NotFinite { at: 2 })
+        }
+    }
+    for x in [-0.1f32, std.f32.NAN] { assert error(points, [0, 1, 2], blood_meshoptimizer.Options { max_error: x }) == .Some(blood_meshoptimizer.Error.BadOption) }
+    assert (try blood_meshoptimizer.optimize_vertex_cache(2, [0, 1, 2])).err() == .Some(blood_meshoptimizer.Error.IndexOutOfRange { at: 2 })
+    assert (try blood_meshoptimizer.optimize_overdraw(points, [0, 1, 2, 1])).err() == .Some(blood_meshoptimizer.Error.IncompleteTriangle)
+    assert (try blood_meshoptimizer.optimize_vertex_fetch(0, [0, 0, 0])).err() == .Some(blood_meshoptimizer.Error.IndexOutOfRange { at: 0 })
+    assert (try blood_meshoptimizer.weld(points, [5, 0, 0])).err() == .Some(blood_meshoptimizer.Error.IndexOutOfRange { at: 0 })
+    assert (try blood_meshoptimizer.analyze_vertex_cache(3, [0, 1, 2], 2)).err() == .Some(blood_meshoptimizer.Error.BadOption)
+    assert (try blood_meshoptimizer.optimize_vertex_cache(536870913, [0, 1, 2])).err() == .Some(blood_meshoptimizer.Error.TooLarge)
+}
+
+priv fn run(mut s: blood_meshoptimizer.Simplifier, weights: [f32], locks: [u8], v: f32) -> Option<blood_meshoptimizer.Error> {
+    let r = try s.simplify_with(3, [0, 1, 2], 0, weights, locks, EVERY) { i, k => if k > 2 { v } else { (i * k).to_f32() } }
+    r.err()
+}
+
+test "bad attributes, weights and locks are refused" {
+    let s = blood_meshoptimizer.Simplifier.new()
+    assert run(mut s, [1.0], [0, 0], 0.0) == .Some(blood_meshoptimizer.Error.WrongLength)
+    assert run(mut s, [-1.0], [], 0.0) == .Some(blood_meshoptimizer.Error.BadOption)
+    assert run(mut s, [std.f32.NAN], [], 0.0) == .Some(blood_meshoptimizer.Error.BadOption)
+    assert run(mut s, Vec.filled(33, 1.0f32), [], 0.0) == .Some(blood_meshoptimizer.Error.BadOption)
+    assert run(mut s, [1.0], [], std.f32.NAN) == .Some(blood_meshoptimizer.Error.NotFinite { at: 0 })
+    assert run(mut s, Vec.filled(32, 1.0f32), [], 0.0) == .None
+    // An attribute that is ignored can be anything.
+    assert run(mut s, [0.0], [], std.f32.NAN) == .None
+}
+
+test "lock_border keeps every edge of the border" {
+    let (points, indices) = sheet(9, 7, { _, _ => 0.0 })
+    let small = blood_meshoptimizer.simplify(points, indices, 0, blood_meshoptimizer.Options { lock_border: true })?
+    for y in 0..8 {
+        for x in 0..10 {
+            if x == 0 || y == 0 || x == 9 || y == 7 { assert small.indices.contains((y * 10 + x).to_u32()) }
+        }
+    }
+    // A polygon with 32 corners on its outline has 30 triangles, and each vertex inside adds two.
+    assert small.indices.len() == 90 || small.indices.len() == 96
+    assert twice_area(points, small.indices) == 126.0
+}
+
+test "locked vertices stay" {
+    let (points, indices) = sheet(10, 10, { _, _ => 0.0 })
+    let locks: Vec<u8> = Vec.filled(121, 0u8)
+    for v in [60u64, 27, 5] { locks[v] = blood_meshoptimizer.LOCK }
+    let s = blood_meshoptimizer.Simplifier.new()
+    s.simplify_with(121, indices, 0, [], locks, blood_meshoptimizer.Options { max_error: 0.001 }) { i, k => if k == 0 { points[i].x } else if k == 1 { points[i].y } else { 0.0 } }?
+    let kept = s.indices().to_vec()
+    for v in [60u32, 27, 5] { assert kept.contains(v) }
+    assert s.indices().len() < 60
+    assert twice_area(points, s.indices()) == 200.0
+}
+
+priv fn shaded(p: math.Vec3, k: u64) -> f32 { if k == 0 { p.x } else if k == 1 { p.y } else if k == 2 { 0.0 } else if p.x > 5.5 { 1.0 } else { 0.0 } }
+
+test "an attribute keeps the edge where it changes" {
+    // A flat sheet that is black up to x = 5 and white from x = 6 on.
+    let (points, indices) = sheet(12, 4, { _, _ => 0.0 })
+    let s = blood_meshoptimizer.Simplifier.new()
+    s.simplify_with(points.len(), indices, 0, [1.0], [], blood_meshoptimizer.Options { max_error: 0.01 }) { v, k => shaded(points[v], k) }?
+    let kept = s.indices().to_vec()
+    assert kept.len() == 18
+    for v in [0u32, 5, 6, 12, 52, 57, 58, 64] { assert kept.contains(v) }
+    // Without a weight the shade is ignored.
+    s.simplify_with(points.len(), indices, 0, [0.0], [], blood_meshoptimizer.Options { max_error: 0.01 }) { v, k => shaded(points[v], k) }?
+    assert s.indices().len() == 6
+}
+
+test "prune removes a small separate part" {
+    let (points, indices) = sheet(4, 4, { _, _ => 0.0 })
+    let n = points.len().to_u32()
+    for p in [math.Vec3.new(9.0, 0.0, 0.0), math.Vec3.new(9.01, 0.0, 0.0), math.Vec3.new(9.0, 0.01, 0.0)] { points.push(p) }
+    for i in [n, n + 1, n + 2] { indices.push(i) }
+    // With its border locked, there is no other way to lose it.
+    let locked = blood_meshoptimizer.Options { max_error: 0.01, lock_border: true }
+    assert blood_meshoptimizer.simplify(points, indices, 0, locked)?.indices.contains(n)
+    let pruned = blood_meshoptimizer.simplify(points, indices, 0, blood_meshoptimizer.Options { prune: true, ..locked })?
+    assert !pruned.indices.contains(n) && pruned.indices.contains(0)
+}
+
+test "each level of detail has about half the triangles of the one before" {
+    let (points, indices) = sheet(40, 40, { x, y => ((x * 7 + y * 13) % 5).to_f32() * 0.1 })
+    let levels = blood_meshoptimizer.lods(points, indices, 6)?
+    assert levels.len() == 6
+    assert levels[0].indices == indices && levels[0].error == 0.0
+    for i in 1..6 {
+        let ratio = levels[i].indices.len().to_f64() / levels[i - 1].indices.len().to_f64()
+        assert ratio > 0.45 && ratio <= 0.52
+        assert levels[i].error >= levels[i - 1].error
+    }
+}
+
+test "weld turns separate triangles into a cube" {
+    let (points, indices) = cube()
+    let corners = [points[at(i)] for i in indices]
+    // Minus zero is the same place as zero.
+    corners[0] = math.Vec3.new(-0.0, corners[0].y, -0.0)
+    let remap = blood_meshoptimizer.weld(corners, [])?
+    assert remap.count == 8 && remap.table.len() == 36
+    let welded = remap.vertices(corners)
+    for i in 0..36 { assert welded[at(remap.table[i])] == corners[i] }
+    // The first corner is number 0, and the numbers grow by one.
+    let next: u32 = 0
+    for i in remap.table {
+        assert i <= next
+        if i == next { next += 1 }
+    }
+}
+
+test "weld treats -0 as 0 in a large mesh too" {
+    let points = [math.Vec3.new(if i % 2 == 0 { 0.0 } else { -0.0 }, (i / 2).to_f32(), 1.0) for i in 0..60000]
+    assert blood_meshoptimizer.weld(points, [])?.count == 30000
+}
+
+test "weld_with only merges vertices that are the same in every number" {
+    let vertices: [[u32; 2]; 5] = [[1, 2], [1, 3], [1, 2], [2, 2], [1, 3]]
+    let remap = blood_meshoptimizer.weld_with(5, [], 2) { v, k => vertices[v][k] }?
+    assert remap.table == [0u32, 1, 0, 2, 1] && remap.count == 3
+    // Vertices that no triangle uses are left out.
+    let used = blood_meshoptimizer.weld_with(5, [3, 1, 4], 2) { v, k => vertices[v][k] }?
+    assert used.table == [blood_meshoptimizer.UNUSED, 1u32, blood_meshoptimizer.UNUSED, 0, 1] && used.count == 2
+}
+
+test "vertices are fetched in the order they are used" {
+    let remap = blood_meshoptimizer.optimize_vertex_fetch(6, [4, 2, 5, 2, 0, 5])?
+    assert remap.table == [3u32, blood_meshoptimizer.UNUSED, 1, blood_meshoptimizer.UNUSED, 0, 2] && remap.count == 4
+    assert remap.indices([4, 2, 5, 2, 0, 5]) == [0u32, 1, 2, 1, 3, 2]
+    assert remap.vertices([10u64, 11, 12, 13, 14, 15]) == [14u64, 12, 15, 10]
+}
+
+test "analysis counts what the cache misses" {
+    // With 3 places in the cache, the second triangle misses only 3, and the third misses all of 0, 1 and 4.
+    let stats = blood_meshoptimizer.analyze_vertex_cache(5, [0, 1, 2, 1, 2, 3, 0, 1, 4], 3)?
+    assert stats.transformed == 7
+    assert stats.per_triangle == 7.0f32 / 3.0 && stats.per_vertex == 7.0f32 / 5.0
+    // Three vertices of 32 bytes are in lines 0 and 1. Vertex 200 is in line 100.
+    let fetch = blood_meshoptimizer.analyze_vertex_fetch(201, [0, 1, 2, 2, 1, 200], 32)?
+    assert fetch.bytes == 192
+}
+
+@budget(max_heap_allocs: 0)
+priv fn again(mut s: blood_meshoptimizer.Simplifier, points: [math.Vec3], indices: [u32], options: blood_meshoptimizer.Options) -> bool {
+    let first = try s.simplify(points, indices, 100, options)
+    let ok = first is .Ok(t) && t.len() > 0
+    let second = try s.simplify_with(points.len(), indices, 100, [1.0], [], options) { v, k => if k == 0 { points[v].x } else if k == 1 { points[v].y } else { points[v].z } }
+    ok && second is .Ok(_)
+}
+
+test "a simplifier doesn't allocate when it gets the same mesh again" {
+    let (points, indices) = sheet(30, 30, { x, y => ((x * y) % 7).to_f32() })
+    for options in [EVERY, blood_meshoptimizer.Options { prune: true, permissive: true, max_error: 0.2 }] {
+        let s = blood_meshoptimizer.Simplifier.new()
+        s.simplify_with(points.len(), indices, 100, [1.0], [], options) { v, k => if k == 0 { points[v].x } else if k == 1 { points[v].y } else { points[v].z } }?
+        let _ = s.simplify(points, indices, 100, options)?
+        assert again(mut s, points, indices, options)
+    }
+}
+
+test "prune needs a limit, or it could remove the whole mesh" {
+    let (points, indices) = sheet(4, 4, { _, _ => 0.0 })
+    let endless = blood_meshoptimizer.Options { prune: true, lock_border: true }
+    assert (try blood_meshoptimizer.simplify(points, indices, 2, endless)) is .Err(blood_meshoptimizer.Error.BadOption)
+    assert (try blood_meshoptimizer.lods(points, indices, 1, endless)) is .Err(blood_meshoptimizer.Error.BadOption)
+    let kept = blood_meshoptimizer.simplify(points, indices, 2, blood_meshoptimizer.Options { max_error: 0.1, ..endless })?
+    assert kept.indices.len() > 0
+}
+
+test "a call that fails leaves no result behind" {
+    let (points, indices) = sheet(9, 9, { x, y => ((x * y) % 5).to_f32() })
+    let s = blood_meshoptimizer.Simplifier.new()
+    let _ = s.simplify(points, indices, 40)?
+    assert s.error() > 0.0
+    let broken = points.clone()
+    broken[7] = math.Vec3.new(0.0, std.f32.NAN, 0.0)
+    assert (try s.simplify(broken, indices, 40)) is .Err(blood_meshoptimizer.Error.NotFinite { at: 7 })
+    assert s.indices().is_empty() && s.error() == 0.0
+    let _ = s.simplify(points, indices, 40)?
+    assert (try s.simplify_with(points.len(), indices, 40, [0.0 - 1.0], [], EVERY) { _, _ => 0.0 }) is .Err(blood_meshoptimizer.Error.BadOption)
+    assert s.indices().is_empty() && s.error() == 0.0
+}
+
+test "a cache of any size" {
+    let (points, indices) = sheet(4, 4, { _, _ => 0.0 })
+    // Nothing is ever dropped, so every vertex is transformed once.
+    for batch in [0u32, 3000000000] {
+        let all = blood_meshoptimizer.analyze_vertex_cache(points.len(), indices, 4294967295, batch)?
+        assert all.transformed == points.len() && all.batches == 1
+    }
+    // Every triangle is a batch of its own.
+    let split = blood_meshoptimizer.analyze_vertex_cache(points.len(), indices, 2147483648, 3, 1)?
+    assert split.batches == indices.len() / 3 && split.per_triangle == 3.0
+}

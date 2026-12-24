@@ -1,0 +1,73 @@
+/// The same numbers as meshoptimizer 1.3 in C++, on one mesh. `bench/expected.sh` prints them, and `bench/same.sh`
+/// compares thousands of meshes.
+namespace blood_meshoptimizer.tests
+
+priv struct Sheet { points: Vec<math.Vec3>, shades: Vec<f32>, indices: Vec<u32> }
+
+priv fn Sheet.vertex(mut s: Sheet, x: u64, y: u64) {
+    s.points.push(math.Vec3.new(x.to_f32(), y.to_f32(), ((x * x * 3 + y * 7 + x * y) % 11).to_f32() / 8.0))
+    s.shades.push(((x * 5 + y * 3) % 7).to_f32() / 4.0)
+}
+
+// A bumpy sheet of 24 by 24 squares with a seam down the middle, and a small triangle beside it.
+priv fn bumpy() -> Sheet {
+    let n: u64 = 25
+    let s = Sheet { points: [], shades: [], indices: [] }
+    for y in 0..n { for x in 0..n { s.vertex(x, y) } }
+    for y in 0..n { s.vertex(12, y) }
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            for (right, up) in [(0u64, 0u64), (1u64, 0u64), (0u64, 1u64), (1u64, 0u64), (1u64, 1u64), (0u64, 1u64)] {
+                let v = if x >= 12 && x + right == 12 { n * n + y + up } else { (y + up) * n + x + right }
+                s.indices.push(v.to_u32())
+            }
+        }
+    }
+    let last = s.points.len().to_u32()
+    for p in [math.Vec3.new(40.0, 0.0, 0.0), math.Vec3.new(40.25, 0.0, 0.0), math.Vec3.new(40.0, 0.25, 0.0)] {
+        s.points.push(p)
+        s.shades.push(0.0)
+    }
+    for i in 0..3u32 { s.indices.push(last + i) }
+    s
+}
+
+@overflow(wrap)
+priv fn checksum(list: [u32]) -> u32 {
+    let sum: u32 = 0
+    for i in 0..list.len() { sum += list[i] * (i + 1).to_u32() }
+    sum
+}
+
+test "simplifying gives the same triangles and error as meshoptimizer in C++" {
+    let m = bumpy()
+    let few: Vec<u8> = [if i % 9 == 0 { blood_meshoptimizer.LOCK } else { 0 } for i in 0..m.points.len()]
+    let none: Vec<u8> = []
+    let every = blood_meshoptimizer.Options { max_error: 1.0 }
+    let s = blood_meshoptimizer.Simplifier.new()
+    for (target, options, weight, locked, count, error, sum) in [
+        (500u64, every, 0.0f32, false, 1500u64, 1007955465u32, 477910440u32)
+        (60u64, every, 0.0f32, false, 177u64, 1023844388u32, 7182563u32)
+        (300u64, blood_meshoptimizer.Options { lock_border: true, ..every }, 0.5f32, false, 897u64, 1028243521u32, 172997265u32)
+        (60u64, blood_meshoptimizer.Options { max_error: 0.05, prune: true, ..every }, 0.5f32, false, 732u64, 1028350754u32, 112598527u32)
+        (100u64, blood_meshoptimizer.Options { permissive: true, ..every }, 0.5f32, false, 300u64, 1038499218u32, 20039424u32)
+        (0u64, blood_meshoptimizer.Options { max_error: 0.02, absolute_error: true, ..every }, 0.0f32, false, 3453u64, 1016716716u32, 2487687501u32)
+        (200u64, every, 0.0f32, true, 600u64, 1019043355u32, 78596408u32)
+    ] {
+        s.simplify_with(m.points.len(), m.indices, target, [weight], if locked { few.view_of() } else { none.view_of() }, options) { v, k =>
+            if k == 0 { m.points[v].x } else if k == 1 { m.points[v].y } else if k == 2 { m.points[v].z } else { m.shades[v] }
+        }?
+        assert s.indices().len() == count
+        assert s.error().to_bits() == error
+        assert checksum(s.indices()) == sum
+    }
+}
+
+test "reordering gives the same order as meshoptimizer in C++" {
+    let m = bumpy()
+    let cached = blood_meshoptimizer.optimize_vertex_cache(m.points.len(), m.indices)?
+    assert checksum(cached) == 2052701162
+    let hidden = blood_meshoptimizer.optimize_overdraw(m.points, cached)?
+    assert checksum(hidden) == 2105004806
+    assert checksum(blood_meshoptimizer.optimize_vertex_fetch(m.points.len(), hidden)?.table) == 78112695
+}

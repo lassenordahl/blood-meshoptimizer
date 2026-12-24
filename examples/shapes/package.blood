@@ -1,0 +1,7 @@
+/// The code on the front page of the site, which copies it from here.
+Package {
+    name: "shapes"
+    src: "."
+    deps: [Dep { name: "blood_meshoptimizer", caps: [] }, Dep { name: "math", source: .Blood, caps: [] }]
+    caps: []
+}

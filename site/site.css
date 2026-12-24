@@ -1,0 +1,124 @@
+/* The one color, from blood-lang.org. It marks blood-meshoptimizer, and the scenes are drawn in it. */
+:root { --red: #ff4258; }
+
+/* Both pages share one outer width, one gap between things, and one inset inside things. */
+:root { --gap: 32px; --inset: 20px; --edge: clamp(32px, 6vh, 64px); }
+.hero > header, .example > div, .speed, .other, .docs { width: min(1200px, 100% - 2 * var(--gap)); margin-inline: auto; }
+
+/* Front page. The mask fills the window, behind the words, so no words can change its size. */
+.hero { position: relative; box-sizing: border-box; height: 100svh; min-height: 600px; margin-bottom: calc(2 * var(--edge)); padding-block: var(--edge); }
+.hero figure { position: absolute; inset: 0; }
+/* The words are on the left: the name at the top, and the slider at the bottom. */
+.beside { position: relative; z-index: 1; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; width: min(1200px, 100% - 2 * var(--gap)); height: 100%; margin-inline: auto; pointer-events: none; }
+.beside > * { width: min(400px, 36%); }
+.beside :is(a, input) { pointer-events: auto; }
+.hero header { display: flex; flex-direction: column; gap: 14px; }
+.hero h1 { font-size: clamp(1.9rem, 3.4vw, 2.75rem); line-height: 1.05; }
+.hero header p { font-size: var(--ld-prose); line-height: 1.6; text-wrap: balance; }
+.controls { display: flex; flex-direction: column; gap: 14px; font-size: var(--ld-prose); font-variant-numeric: tabular-nums; }
+.controls label { display: block; }
+.controls b { display: block; margin-bottom: 6px; font-size: clamp(2.6rem, 5vw, 4rem); line-height: 1.2; }
+.controls dl { display: flex; gap: var(--gap); margin: 0; }
+.controls dl > div { display: flex; gap: 10px; }
+.controls dt { color: var(--ld-ink-3); }
+.controls dd { margin: 0; }
+input[type="range"] { appearance: none; width: 100%; height: 28px; margin: 0; background: linear-gradient(var(--ld-ink), var(--ld-ink)) center / 100% 2px no-repeat; cursor: pointer; }
+input[type="range"]::-webkit-slider-thumb { appearance: none; width: 14px; height: 28px; border: 2px solid var(--ld-ink); border-radius: 0; background: var(--red); }
+input[type="range"]::-moz-range-thumb { box-sizing: border-box; width: 14px; height: 28px; border: 2px solid var(--ld-ink); border-radius: 0; background: var(--red); }
+
+/* An example is a scene as wide as the window, and what it is on the left and its code on the right. */
+.example { margin-bottom: calc(2 * var(--edge)); }
+.example > figure { height: clamp(300px, 48vh, 520px); }
+.example.is-split > figure { height: clamp(360px, 64vh, 680px); }
+.example > div { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--gap); }
+.example > figure + div, .example > div + figure { margin-top: var(--gap); }
+.example > div > div { display: flex; flex-direction: column; gap: 12px; }
+:is(.example, .speed) h2 { font-size: 1.5rem; font-weight: 700; line-height: 1; }
+:is(.example, .speed) p { font-size: var(--ld-prose); line-height: 1.6; }
+.example p { max-width: 52ch; text-wrap: balance; }
+.example pre { box-sizing: border-box; margin: 0; padding: var(--inset); font-size: var(--ld-ui); line-height: 19px; }
+/* Numbers. */
+.example table { border-collapse: collapse; width: fit-content; font-size: var(--ld-ui); line-height: 1.6; font-variant-numeric: tabular-nums; }
+.example :is(th, td) { padding: 4px 28px 4px 0; text-align: left; }
+.example th { border-bottom: 1px solid var(--ld-rule); font-weight: 400; color: var(--ld-ink-3); }
+.example td { min-width: 6ch; }
+/* What the scene just did. It keeps its line while there's nothing to say yet. */
+.example .stats { min-height: 1.6em; color: var(--ld-ink-2); font-variant-numeric: tabular-nums; }
+
+.speed { margin-bottom: calc(1.5 * var(--edge)); }
+.speed > div { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px var(--gap); margin: var(--gap) 0 20px; }
+
+/* Credits, in small print. */
+.other { box-sizing: border-box; margin-bottom: var(--edge); padding-top: 16px; border-top: 1px solid var(--ld-hover); color: var(--ld-ink-3); font-size: var(--ld-ui); line-height: 1.6; }
+.other :is(p, a) { color: inherit; }
+.other p { margin: 0; text-wrap: balance; font-size: inherit; line-height: inherit; }
+
+/* Scenes. */
+figure { position: relative; box-sizing: border-box; min-height: 0; margin: 0; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; image-rendering: pixelated; }
+canvas { cursor: grab; }
+canvas:active { cursor: grabbing; }
+
+/* They share their rows, so the bars line up when one title takes two lines. */
+.bars { display: grid; grid-row: span 6; grid-template: subgrid / auto 1fr auto; align-items: center; gap: 4px 10px; font-size: var(--ld-tiny); }
+.bars h3 { align-self: start; grid-column: 1 / -1; margin-bottom: 6px; font-size: var(--ld-h2); font-weight: 700; }
+.bars > span:last-child, .bars > .ms { text-align: right; font-variant-numeric: tabular-nums; }
+.bar { height: 6px; background: var(--ld-hover); }
+.bar > i { display: block; width: calc(var(--part) * 100%); height: 100%; background: var(--ld-ink); transform-origin: left; }
+.bar.is-ours > i { background: var(--red); }
+/* When the bars come into view, they race: all at the same speed, so the fastest library is done first. */
+.is-on .bar > i { animation: fill calc(var(--part) * 1.6s) linear; }
+@keyframes fill { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .bar > i { animation: none !important; } }
+
+pre .k { color: var(--red); }
+pre .c { color: var(--ld-ink-3); }
+pre .v { color: var(--ld-ink-2); }
+pre .f { font-weight: 700; }
+
+/* Docs: a menu, then words. */
+.docs { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: var(--gap); padding: var(--edge) 0; }
+.docs aside { position: sticky; top: var(--edge); align-self: start; display: flex; flex-direction: column; gap: 24px; max-height: calc(100vh - 2 * var(--edge)); overflow-y: auto; scrollbar-width: none; }
+.docs header { display: flex; flex-direction: column; gap: 10px; }
+.docs h1 { font-size: 1.3rem; line-height: 1; }
+.docs h1 a { text-decoration: none; }
+.docs nav { display: flex; flex-direction: column; gap: 6px; font-size: var(--ld-meta); }
+.docs nav a { text-decoration: none; }
+.docs nav a:hover { text-decoration: underline; }
+.docs nav .entry { padding-left: 12px; color: var(--ld-ink-2); }
+.docs nav [aria-current] { color: var(--red); }
+
+article { display: flex; flex-direction: column; gap: calc(1.5 * var(--gap)); }
+article section { scroll-margin-top: var(--edge); }
+article section > div { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+article :is(h2, h3, p, pre, ul, table) { margin: 0; }
+article h2, article h3 { font-weight: 700; line-height: 1; scroll-margin-top: var(--edge); }
+article h2 { font-size: 1.5rem; }
+article h3 { font-size: 1.1rem; }
+article p, article li { max-width: 80ch; font-size: 0.8rem; line-height: 1.6; }
+article pre { padding: var(--inset); font-size: 0.75rem; line-height: 1.6; }
+article :not(pre) > code { font-size: 0.75rem; }
+article ul { display: flex; flex-direction: column; gap: 8px; padding-left: 20px; }
+article table { border-collapse: collapse; font-size: 0.75rem; line-height: 1.6; }
+article th { border-bottom: 1px solid var(--ld-rule); text-align: left; }
+article th, article td { padding: 6px 16px 6px 0; }
+
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  :root { --gap: 20px; --inset: 14px; --edge: 28px; }
+  .example > div, .docs { grid-template-columns: minmax(0, 1fr); }
+  /* On a phone the words are above the mask, and the slider is below it. */
+  .beside > * { width: 100%; }
+  .hero header { gap: 8px; }
+  .controls { gap: 8px; }
+  .controls b { display: inline; font-size: 1.9rem; }
+  .example > figure, .example.is-split > figure { height: 380px; }
+  .speed > div { grid-template-columns: minmax(0, 1fr); }
+  .bars + .bars { margin-top: var(--gap); }
+  article table { display: block; overflow-x: auto; }
+  article :is(th, td) { min-width: 9ch; }
+  .docs aside { position: static; max-height: none; }
+  .docs nav { display: block; columns: 2; }
+  .docs nav a { display: block; margin-bottom: 8px; }
+}

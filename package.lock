@@ -1,0 +1,58 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "ansi"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:ca8979b581d13d5e4d6900207460d408e7194457461a60f725422cf2900d4e9d"
+      path: "pkg/ansi"
+    }
+    LockedDep {
+      name: "blood_earcut"
+      url: "https://github.com/lassenordahl/blood-earcut.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "ebe8c13a3956c0bf85b57ea91a7fc6b7ea2995d5"
+      hash: "blake3:0e60593742e3ffb7f613b3671b0db21bcfddaba67508aea4d6d4f194c399b17f"
+      deps: ["math"]
+    }
+    LockedDep {
+      name: "bloodvh"
+      url: "https://github.com/lassenordahl/bloodvh.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "5d148264151610bc7a6a2c5f03991aeccb3113d7"
+      hash: "blake3:1d8235808a2d112fd3e37c0e5e4b3353a243b88308af22c74ae5f58d64aa843a"
+      deps: ["math"]
+    }
+    LockedDep {
+      name: "math"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:ed33d581885eda5b049506c1cff471befee739d664fd3d3f40aa65a416eff604"
+      path: "pkg/math"
+    }
+    LockedDep {
+      name: "md"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:e00de515ca627eee7c5994d9ee306fbb96bf5bed17738e44288c567a6d47d207"
+      path: "pkg/md"
+      deps: ["ansi"]
+    }
+    LockedDep {
+      name: "syntax"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:7a6922ea061ab20548df6008e609d02d7ab75082d73dddc3b6befc969ee70e39"
+      path: "pkg/syntax"
+    }
+  ]
+}

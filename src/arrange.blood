@@ -1,0 +1,164 @@
+/// Sorts a mesh by position, so that neighbors are close in memory. The result of simplifying it is the same.
+namespace blood_meshoptimizer
+
+// Meshes with fewer vertices fit in the cache in any order.
+priv const SCATTERED_MIN: u64 = 16384
+priv const BUCKET_BITS: u32 = 11
+
+// Whether to sort a mesh by position. The tests compare both ways.
+@derive(Copy, Eq)
+priv enum Sorting { Auto, Never, Always }
+
+// The order that a mesh came in, while it is sorted by position.
+priv struct Origin {
+    // The old number of each vertex. Empty if the mesh is not sorted.
+    priv vertices: Vec<u32> = []
+    // The old number of each triangle.
+    priv triangles: Vec<u32> = []
+    // Triangles sorted by position.
+    priv sorted: Vec<u32> = []
+    // The new number of each vertex.
+    priv renamed: Vec<u32> = []
+    priv keys: Vec<u32> = []
+    // How many triangles came in, and room for one number for each.
+    priv count: u64 = 0
+    priv slots: Vec<u32> = []
+    priv points: Vec<Point> = []
+    priv traits: Vec<Traits> = []
+    priv locks: Vec<u8> = []
+}
+
+// Whether most triangles are far in memory from the one before.
+priv fn scattered(indices: [u32], vertices: u64) -> bool {
+    let triangles = indices.len() / 3
+    if vertices < SCATTERED_MIN || triangles < 1024 { return false }
+    let step = triangles / 1024
+    let far: u64 = 0
+    for i in 0..1023 {
+        let t = i * step * 3
+        let a = std.num.min(std.num.min(indices[t], indices[t + 1]), indices[t + 2])
+        let b = std.num.min(std.num.min(indices[t + 3], indices[t + 4]), indices[t + 5])
+        far += if std.num.max(a, b) - std.num.min(a, b) > 4096 { 1 } else { 0 }
+    }
+    far > 512
+}
+
+// Spreads the lowest 10 bits of `x`, with two zeros after each.
+@overflow(wrap)
+@inline(always)
+priv fn spread(x: u32) -> u32 {
+    let v = x & 1023
+    v = (v | v << 16) & 0x030000ff
+    v = (v | v << 8) & 0x0300f00f
+    v = (v | v << 4) & 0x030c30c3
+    (v | v << 2) & 0x09249249
+}
+
+// Renumbers the vertices along a Morton curve. Vertices at one position keep their relative order. The triangles
+// keep theirs too, and `origin.sorted` gets them in the order of their first vertex.
+@overflow(wrap)
+@inline(never)
+priv fn arrange(mut origin: Origin, mut points: [Point], mut extras: Extras, mut indices: [u32]) {
+    let n = points.len()
+    room(mut origin.renamed, n, 0)
+    room(mut origin.keys, n, 0)
+    room(mut origin.points, n, Point {})
+    room(mut origin.vertices, n, 0)
+    let low = points[0]
+    let high = points[0]
+    for p in points {
+        low = Point { x: std.num.min(low.x, p.x), y: std.num.min(low.y, p.y), z: std.num.min(low.z, p.z) }
+        high = Point { x: std.num.max(high.x, p.x), y: std.num.max(high.y, p.y), z: std.num.max(high.z, p.z) }
+    }
+    // Halves, so that the size of a huge mesh does not overflow.
+    let size = std.num.max(std.num.max(high.x * 0.5 - low.x * 0.5, high.y * 0.5 - low.y * 0.5), high.z * 0.5 - low.z * 0.5)
+    let scale: f32 = if size > 0.0 { 1023.0 / size } else { 0.0 }
+    if !(scale <= std.f32.MAX) { scale = 0.0 }
+    let keys = origin.keys.slice_mut(0, n)
+    for i in 0..n {
+        let p = points[i]
+        let x = ((p.x * 0.5 - low.x * 0.5) * scale).to_u32()
+        let y = ((p.y * 0.5 - low.y * 0.5) * scale).to_u32()
+        let z = ((p.z * 0.5 - low.z * 0.5) * scale).to_u32()
+        // The highest 22 bits.
+        keys[i] = (spread(x) | spread(y) << 1 | spread(z) << 2) >> 8
+    }
+    let low_half = origin.renamed.slice_mut(0, n)
+    let starts = bucket_starts(keys, 0)
+    for i in 0..n {
+        let b = at(keys[i] & 2047)
+        low_half[at(starts[b])] = i.to_u32()
+        starts[b] += 1
+    }
+    starts = bucket_starts(keys, BUCKET_BITS)
+    for i in 0..n {
+        let v = low_half[i]
+        let b = at(keys[at(v)] >> BUCKET_BITS)
+        origin.vertices[at(starts[b])] = v
+        starts[b] += 1
+    }
+    let to = origin.points.slice_mut(0, n)
+    for i in 0..n {
+        let v = origin.vertices[i]
+        to[i] = points[at(v)]
+        origin.renamed[at(v)] = i.to_u32()
+    }
+    let _ = points.copy_from(origin.points.view_of()[0..n])
+    let wide = extras.wide
+    if wide > 0 {
+        room(mut origin.traits, n * wide, Traits {})
+        for i in 0..n {
+            for j in 0..wide { origin.traits[i * wide + j] = extras.traits[at(origin.vertices[i]) * wide + j] }
+        }
+        std.mem.swap(mut origin.traits, mut extras.traits)
+    }
+
+    let triangles = indices.len() / 3
+    origin.count = triangles
+    room(mut origin.slots, triangles, 0)
+    room(mut origin.triangles, triangles, 0)
+    room(mut origin.sorted, indices.len(), 0)
+    let names = origin.renamed.view_of()
+    for i in 0..indices.len() { indices[i] = names[at(indices[i])] }
+    let shift: u32 = 0
+    while n >> shift > 2048 { shift += 1 }
+    let heads: [u32; 2049] = [0; 2049]
+    for t in 0..triangles { heads[at(indices[t * 3] >> shift) + 1] += 1 }
+    for b in 0..2048 { heads[b + 1] += heads[b] }
+    let sorted = origin.sorted.slice_mut(0, indices.len())
+    for t in 0..triangles {
+        let b = at(indices[t * 3] >> shift)
+        let i = at(heads[b])
+        heads[b] += 1
+        origin.triangles[i] = t.to_u32()
+        for e in 0..3 { sorted[i * 3 + e] = indices[t * 3 + e] }
+    }
+}
+
+@overflow(wrap)
+priv fn bucket_starts(keys: [u32], shift: u32) -> [u32; 2049] {
+    let starts: [u32; 2049] = [0; 2049]
+    for k in keys { starts[at(k >> shift & 2047) + 1] += 1 }
+    for b in 0..2048 { starts[b + 1] += starts[b] }
+    starts
+}
+
+// Puts what is left of the triangles back in the order that they came in, with the old vertex numbers.
+@overflow(wrap)
+@inline(never)
+priv fn restore(mut origin: Origin, mut indices: [u32]) {
+    let left = indices.len() / 3
+    // For every old number, the triangle that has it, plus 1.
+    let slots = origin.slots.slice_mut(0, origin.count)
+    slots.fill(0)
+    for t in 0..left { slots[at(origin.triangles[t])] = t.to_u32() + 1 }
+    let from = origin.sorted.slice_mut(0, indices.len())
+    let _ = from.copy_from(indices)
+    let n: u64 = 0
+    for t in slots {
+        if t == 0 { continue }
+        let i = at(t - 1) * 3
+        for e in 0..3 { indices[n + e] = origin.vertices[at(from[i + e])] }
+        n += 3
+    }
+}

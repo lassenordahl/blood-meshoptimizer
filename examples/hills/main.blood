@@ -1,0 +1,24 @@
+namespace hills
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, blood_meshoptimizer.Error } {
+    // Hills on a 100 by 100 grid: 20,000 triangles.
+    let points: Vec<math.Vec3> = []
+    let indices: Vec<u32> = []
+    for i in 0u64..101 * 101 {
+        let (x, y) = ((i % 101).to_f32() * 0.1, (i / 101).to_f32() * 0.1)
+        points.push(math.Vec3.new(x, y, std.f32.sin(x) * std.f32.cos(y)))
+        if i % 101 == 100 || i / 101 == 100 { continue }
+        let a = i.to_u32()
+        for corner in [a, a + 1, a + 102, a, a + 102, a + 101] { indices.push(corner) }
+    }
+
+    // Down to 1,000 triangles. The indices still refer to `points`.
+    let small = blood_meshoptimizer.simplify(points, indices, 1000)?
+    std.sys.Stdio.write_out("${small.indices.len() / 3} triangles, error ${small.error}\n")?
+
+    // Order the triangles for the GPU, then drop the vertices that are no longer used.
+    let ordered = blood_meshoptimizer.optimize_vertex_cache(points.len(), small.indices)?
+    let remap = blood_meshoptimizer.optimize_vertex_fetch(points.len(), ordered)?
+    let (new_points, new_indices) = (remap.vertices(points), remap.indices(ordered))
+    std.sys.Stdio.write_out("${new_points.len()} vertices, ${new_indices.len()} indices\n")?
+}

@@ -1,0 +1,43 @@
+{"library":"blood-meshoptimizer","what":"mask","ms":3740.31,"triangles":617360,"checksum":2208434521}
+{"library":"blood-meshoptimizer","what":"mask-cache","ms":2791.77,"triangles":6173694,"checksum":2926044316}
+{"library":"blood-meshoptimizer","what":"terrain","ms":255.93,"triangles":99969,"checksum":3931710592}
+{"library":"blood-meshoptimizer","what":"terrain-1","ms":290.93,"triangles":9995,"checksum":2599979708}
+{"library":"blood-meshoptimizer","what":"textured","ms":106.61,"triangles":37500,"checksum":648637751}
+{"library":"blood-meshoptimizer","what":"small","ms":27.63,"triangles":143,"checksum":10492658}
+{"library":"blood-meshoptimizer","what":"cache","ms":75.89,"triangles":999698,"checksum":3579704800}
+{"library":"blood-meshoptimizer","what":"overdraw","ms":16.61,"triangles":999698,"checksum":2059867157}
+{"library":"blood-meshoptimizer","what":"fetch","ms":5.94,"triangles":999698,"checksum":983526337}
+{"library":"blood-meshoptimizer","what":"weld","ms":38.01,"triangles":999698,"checksum":983526337}
+{"library":"meshoptimizer (C++)","what":"mask","ms":12360.21,"triangles":617360,"checksum":2208434521}
+{"library":"meshoptimizer (C++)","what":"mask-cache","ms":2588.96,"triangles":6173694,"checksum":2926044316}
+{"library":"meshoptimizer (C++)","what":"terrain","ms":331.54,"triangles":99969,"checksum":3931710592}
+{"library":"meshoptimizer (C++)","what":"terrain-1","ms":373.18,"triangles":9995,"checksum":2599979708}
+{"library":"meshoptimizer (C++)","what":"textured","ms":139.02,"triangles":37500,"checksum":648637751}
+{"library":"meshoptimizer (C++)","what":"small","ms":27.24,"triangles":143,"checksum":10492658}
+{"library":"meshoptimizer (C++)","what":"cache","ms":68.74,"triangles":999698,"checksum":3579704800}
+{"library":"meshoptimizer (C++)","what":"overdraw","ms":11.81,"triangles":999698,"checksum":2059867157}
+{"library":"meshoptimizer (C++)","what":"fetch","ms":3.45,"triangles":999698,"checksum":983526337}
+{"library":"meshoptimizer (C++)","what":"weld","ms":52.91,"triangles":999698,"checksum":983526337}
+{"library":"meshopt-pure","what":"mask","ms":13093.29,"triangles":617360,"checksum":2208434521}
+{"library":"meshoptimizer-rs","what":"mask","ms":13269.29,"triangles":617360,"checksum":2208434521}
+{"library":"meshopt-pure","what":"terrain","ms":348.25,"triangles":99969,"checksum":3931710592}
+{"library":"meshoptimizer-rs","what":"terrain","ms":358.73,"triangles":99969,"checksum":3931710592}
+{"library":"meshopt-pure","what":"terrain-1","ms":376.08,"triangles":9995,"checksum":2599979708}
+{"library":"meshoptimizer-rs","what":"terrain-1","ms":385.98,"triangles":9995,"checksum":2599979708}
+{"library":"meshopt-pure","what":"small","ms":30.21,"triangles":143,"checksum":10492658}
+{"library":"meshoptimizer-rs","what":"small","ms":28.99,"triangles":143,"checksum":10492658}
+{"library":"meshopt-pure","what":"textured","ms":139.60,"triangles":37500,"checksum":648637751}
+{"library":"meshoptimizer-rs","what":"textured","ms":148.02,"triangles":37500,"checksum":648637751}
+{"library":"meshopt-pure","what":"cache","ms":77.14,"triangles":999698,"checksum":3579704800}
+{"library":"meshoptimizer-rs","what":"cache","ms":72.61,"triangles":999698,"checksum":3579704800}
+{"library":"meshopt-pure","what":"overdraw","ms":13.36,"triangles":999698,"checksum":2059867157}
+{"library":"meshoptimizer-rs","what":"overdraw","ms":14.35,"triangles":999698,"checksum":2059867157}
+{"library":"meshopt-pure","what":"fetch","ms":4.09,"triangles":999698,"checksum":983526337}
+{"library":"meshoptimizer-rs","what":"fetch","ms":3.89,"triangles":999698,"checksum":983526337}
+{"library":"meshopt-pure","what":"weld","ms":46.73,"triangles":999698,"checksum":983526337}
+{"library":"meshoptimizer-rs","what":"weld","ms":48.44,"triangles":999698,"checksum":983526337}
+{"library":"meshoptimizer (npm)","what":"mask","ms":14521.14,"triangles":617360,"checksum":2208434521}
+{"library":"meshoptimizer (npm)","what":"terrain","ms":395.94,"triangles":99969,"checksum":3931710592}
+{"library":"meshoptimizer (npm)","what":"terrain-1","ms":413.86,"triangles":9995,"checksum":2599979708}
+{"library":"meshoptimizer (npm)","what":"textured","ms":165.84,"triangles":37500,"checksum":648637751}
+{"library":"meshoptimizer (npm)","what":"small","ms":43.98,"triangles":143,"checksum":10492658}

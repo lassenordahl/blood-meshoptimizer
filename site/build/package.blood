@@ -1,0 +1,7 @@
+/// Writes the website from the README, the API's own comments and the HTML files in `site`.
+Package {
+    name: "site"
+    src: "."
+    entry: "site.main"
+    deps: [Dep { name: "md", source: .Blood, caps: [] }, Dep { name: "syntax", source: .Blood, caps: [] }]
+}

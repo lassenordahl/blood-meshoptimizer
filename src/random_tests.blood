@@ -1,0 +1,342 @@
+/// Random meshes, checked without any other library: against slow and simple ways to get the same answer, and against
+/// what must stay true of a surface.
+namespace blood_meshoptimizer
+
+// A mesh with whole numbers for coordinates, so that positions can be compared and areas are exact.
+priv struct Rough { points: Vec<math.Vec3>, indices: Vec<u32>, shades: Vec<f32> }
+
+priv fn whole(x: u64) -> f32 { x.to_f32() }
+
+// Sheets with holes, folds, seams, flipped and repeated triangles, and triangles between anything.
+priv fn rough(mut t: std.Tape) -> Rough {
+    let points: Vec<math.Vec3> = []
+    let indices: Vec<u32> = []
+    for _ in 0..1 + t.pick(3) {
+        let w = 1 + t.pick(7)
+        let h = 1 + t.pick(7)
+        let base = points.len()
+        let (left, up, tall, gaps) = (t.pick(6), t.pick(6), 1 + t.pick(3), t.pick(4))
+        for y in 0..h + 1 {
+            for x in 0..w + 1 { points.push(math.Vec3.new(whole(left + x), whole(up + y), whole(t.pick(tall)))) }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                if gaps == 0 && t.pick(5) == 0 { continue }
+                let a = (base + y * (w + 1) + x).to_u32()
+                let c = a + w.to_u32() + 1
+                if t.pick(2) == 0 {
+                    for i in [a, a + 1, c, a + 1, c + 1, c] { indices.push(i) }
+                } else {
+                    for i in [a, a + 1, c + 1, a, c + 1, c] { indices.push(i) }
+                }
+            }
+        }
+    }
+    if t.pick(2) == 0 {
+        // A seam: from some triangle on, the vertices are copies.
+        let copies: Vec<u32> = Vec.filled(points.len(), NONE)
+        for i in t.pick(indices.len() / 3 + 1) * 3..indices.len() {
+            let v = at(indices[i])
+            if copies[v] == NONE {
+                copies[v] = points.len().to_u32()
+                points.push(points[v])
+            }
+            indices[i] = copies[v]
+        }
+    }
+    if t.pick(4) == 0 && indices.len() > 0 {
+        for _ in 0..t.pick([5u64, 60][t.pick(2)]) + 1 {
+            for _ in 0..3 { indices.push(t.pick(points.len()).to_u32()) }
+        }
+    }
+    let shades = [whole(t.pick(3)) for _ in points]
+    Rough { points, indices, shades }
+}
+
+priv fn any_options(mut t: std.Tape) -> Options {
+    Options { max_error: [3e38f32, 1.0, 0.1, 0.01][t.pick(4)], lock_border: t.pick(4) == 0, prune: t.pick(3) == 0, permissive: t.pick(3) == 0, absolute_error: t.pick(4) == 0 }
+}
+
+priv fn run(mut s: Simplifier, m: Rough, target: u64, weights: [f32], locks: [u8], options: Options) fails { Error } {
+    s.simplify_with(m.points.len(), m.indices, target, weights, locks, options) { v, k =>
+        if k == 0 { m.points[v].x } else if k == 1 { m.points[v].y } else if k == 2 { m.points[v].z } else { m.shades[v] * k.to_f32() }
+    }?
+}
+
+test "sorting a mesh by position does not change the result" (seed: u64, mut t: std.Tape) {
+    let plain = Simplifier { sorting: .Never }
+    let sorted = Simplifier { sorting: .Always }
+    let m = rough(mut t)
+    // In any order, as from a scanner.
+    if t.pick(2) == 0 {
+        for i in 1..m.indices.len() / 3 {
+            let j = t.pick(i + 1)
+            for k in 0..3 { m.indices.swap(i * 3 + k, j * 3 + k) }
+        }
+    }
+    let options = any_options(mut t)
+    let target = t.pick(m.indices.len() / 3 + 1) >> t.pick(3).to_u32()
+    let weights = Vec.filled([0u64, 1, 9][t.pick(3)], 0.5f32)
+    let locks: Vec<u8> = if t.pick(3) == 0 { [if t.pick(9) == 0 { LOCK } else if t.pick(9) == 0 { PROTECT } else { 0 } for _ in m.points] } else { [] }
+    run(mut plain, m, target, weights, locks, options)?
+    run(mut sorted, m, target, weights, locks, options)?
+    assert plain.indices() == sorted.indices()
+    assert plain.error().to_bits() == sorted.error().to_bits()
+}
+
+test "a triangle listed many times leaves no room for others, sorted or not" {
+    // One side of a pyramid, over and over. meshoptimizer then runs out of room before it gets to the last
+    // triangles, which come first when the mesh is sorted.
+    let points: Vec<math.Vec3> = [math.Vec3.new(9.0, 9.0, 9.0), math.Vec3.new(8.0, 9.0, 9.0), math.Vec3.new(9.0, 8.0, 9.0), math.Vec3.new(9.0, 9.0, 8.0)]
+    let indices: Vec<u32> = [0, 1, 3, 0, 3, 2, 1, 2, 3]
+    let repeats: u64 = 0
+    while repeats < 200 {
+        for i in [2u32, 1, 0] { indices.push(i) }
+        repeats += 1
+    }
+    for i in 0..36 { points.push(math.Vec3.new(whole(i % 6) * 0.5, whole(i / 6) * 0.5, whole(i % 5) * 0.1)) }
+    for i in 0..30u32 {
+        if i % 6 != 5 { for v in [i, i + 1, i + 6, i + 1, i + 7, i + 6] { indices.push(v + 4) } }
+    }
+    let m = Rough { points, indices, shades: Vec.filled(40, 0.0f32) }
+    let plain = Simplifier { sorting: .Never }
+    let sorted = Simplifier { sorting: .Always }
+    for target in [240u64, 60, 0] {
+        run(mut plain, m, target, [], [], Options {})?
+        run(mut sorted, m, target, [], [], Options {})?
+        assert plain.indices() == sorted.indices() && plain.error() == sorted.error()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn again(mut s: Simplifier, m: Rough, locks: [u8], options: Options) -> bool {
+    let r = try run(mut s, m, 100, [1.0], locks, options)
+    r is .Ok(_)
+}
+
+test "sorting does not allocate when the same mesh comes again" {
+    let points = [math.Vec3.new(whole(i % 31), whole(i / 31), whole(i * i % 7)) for i in 0..961]
+    let indices: Vec<u32> = []
+    for i in 0..930 {
+        if i % 31 != 30 { for v in [i, i + 1, i + 31, i + 1, i + 32, i + 31] { indices.push(v.to_u32()) } }
+    }
+    let m = Rough { points, indices, shades: Vec.filled(961, 1.0f32) }
+    let locks: Vec<u8> = Vec.filled(961, 0u8)
+    let options = Options { prune: true, permissive: true, max_error: 1000000.0 }
+    let s = Simplifier { sorting: .Always }
+    run(mut s, m, 100, [1.0], locks, options)?
+    assert again(mut s, m, locks, options)
+}
+
+test "a scattered mesh is sorted, and one in order is not" {
+    let n: u64 = 200
+    let indices: Vec<u32> = []
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            let a = (y * n + x).to_u32()
+            for i in [a, a + 1, a + 200] { indices.push(i) }
+        }
+    }
+    assert !scattered(indices, n * n)
+    // 7919 is prime, so every vertex gets another number.
+    let mixed = [((i.to_u64() * 7919) % (n * n)).to_u32() for i in indices]
+    assert scattered(mixed, n * n)
+    assert !scattered(mixed[0..300], n * n) && !scattered(mixed, 1000)
+}
+
+test "vertices are sorted along a Morton curve, and restored" (seed: u64, mut t: std.Tape) {
+    let m = rough(mut t)
+    if m.indices.is_empty() { return }
+    let before = [Point { x: p.x, y: p.y, z: p.z } for p in m.points]
+    let points = before.clone()
+    let indices = m.indices.clone()
+    let origin = Origin {}
+    let extras = Extras {}
+    let to = points.view_of_mut()
+    let triangles = indices.view_of_mut()
+    arrange(mut origin, mut to, mut extras, mut triangles)
+    for i in 0..points.len() {
+        let v = at(origin.vertices[i])
+        assert at(origin.renamed[v]) == i && points[i].x == before[v].x && points[i].y == before[v].y && points[i].z == before[v].z
+        // Vertices at one position keep their order.
+        if i > 0 && points[i].x == points[i - 1].x && points[i].y == points[i - 1].y && points[i].z == points[i - 1].z { assert origin.vertices[i - 1] < origin.vertices[i] }
+    }
+    let _ = triangles.copy_from(origin.sorted.view_of()[0..triangles.len()])
+    restore(mut origin, mut triangles)
+    assert indices == m.indices
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Spot { x: i64, y: i64, z: i64 }
+
+@derive(Copy, Eq, Hash)
+priv struct Side { from: Spot, to: Spot }
+
+priv fn spot(p: math.Vec3) -> Spot { Spot { x: p.x.to_i64(), y: p.y.to_i64(), z: p.z.to_i64() } }
+
+// How often each side of a triangle is used, less how often it is used in the other direction. What is left is the
+// border.
+priv fn border(points: [math.Vec3], indices: [u32]) -> Map<Side, i64> {
+    let sides: Map<Side, i64> = Map.new()
+    for i in 0..indices.len() {
+        let from = spot(points[at(indices[i])])
+        let to = spot(points[at(indices[if i % 3 == 2 { i - 2 } else { i + 1 }])])
+        if from == to { continue }
+        for (side, n) in [(Side { from, to }, 1i64), (Side { from: to, to: from }, -1i64)] {
+            let sum = (sides.get_cloned(side) ?? 0) + n
+            if sum == 0 { let _ = sides.remove(side) } else { sides.insert(side, sum) }
+        }
+    }
+    sides
+}
+
+test "simplifying leaves real triangles, no cracks, and the border if it is locked" (seed: u64, mut t: std.Tape) {
+    let s = Simplifier.new()
+    for _ in 0..1 {
+        let m = rough(mut t)
+        let options = Options { lock_border: true, max_error: [std.f32.MAX, 0.2, 0.02][t.pick(3)] }
+        let target = t.pick(m.indices.len() / 3 + 1)
+        run(mut s, m, target, [], [], options)?
+        let out = s.indices()
+        assert out.len() % 3 == 0 && out.len() <= m.indices.len()
+        assert out.len() == m.indices.len() || s.error() >= 0.0
+        assert options.max_error > 1.0 || s.error() <= options.max_error * 1.0001
+        for i in out { assert m.indices.contains(i) }
+        if out.len() < m.indices.len() {
+            // The same sides are open as before. A crack would add some.
+            let before = border(m.points, m.indices)
+            let after = border(m.points, out)
+            let same = before.len() == after.len()
+            before.for_each { side, n => if (after.get_cloned(side) ?? 0) != n { same = false } }
+            assert same
+        }
+    }
+}
+
+test "a flat mesh stays flat, whole and the right way up" (seed: u64, mut t: std.Tape) {
+    let m = rough(mut t)
+    // Only the first sheet, without folds or damage.
+    let (w, h) = (2 + t.pick(14), 2 + t.pick(14))
+    m.points = [math.Vec3.new(whole(i % (w + 1)), whole(i / (w + 1)), 0.0) for i in 0..(w + 1) * (h + 1)]
+    m.indices = []
+    for y in 0..h {
+        for x in 0..w {
+            let a = (y * (w + 1) + x).to_u32()
+            let c = a + w.to_u32() + 1
+            for i in [a, a + 1, c, a + 1, c + 1, c] { m.indices.push(i) }
+        }
+    }
+    m.shades = [0.0f32 for _ in m.points]
+    let s = Simplifier.new()
+    run(mut s, m, t.pick(w * h), [], [], Options { max_error: 0.001 })?
+    let area: f64 = 0.0
+    for i in 0..s.indices().len() / 3 {
+        let (a, b, c) = (m.points[at(s.out[i * 3])], m.points[at(s.out[i * 3 + 1])], m.points[at(s.out[i * 3 + 2])])
+        let twice = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).to_f64()
+        // Three corners in a line are possible, but none turn over.
+        assert twice >= 0.0
+        area += twice
+    }
+    assert area == (2 * w * h).to_f64()
+}
+
+// The triangles in some order that does not depend on how they are listed.
+priv fn listed(indices: [u32]) -> Vec<(u32, u32, u32)> {
+    let all: Vec<(u32, u32, u32)> = [(indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]) for t in 0..indices.len() / 3]
+    all.sort()
+    all
+}
+
+test "reordering keeps every triangle" (seed: u64, mut t: std.Tape) {
+    for _ in 0..4 {
+        let m = rough(mut t)
+        let cached = optimize_vertex_cache(m.points.len(), m.indices)?
+        let hidden = optimize_overdraw(m.points, cached, [1.0f32, 1.05, 3.0][t.pick(3)])?
+        assert listed(cached) == listed(m.indices) && listed(hidden) == listed(m.indices)
+        let remap = optimize_vertex_fetch(m.points.len(), hidden)?
+        let moved = remap.vertices(m.points)
+        let indices = remap.indices(hidden)
+        let next: u32 = 0
+        for i in 0..indices.len() {
+            assert moved[at(indices[i])] == m.points[at(hidden[i])]
+            assert indices[i] <= next
+            if indices[i] == next { next += 1 }
+        }
+        assert at(next) == remap.count && moved.len() == remap.count
+    }
+}
+
+test "a large sheet reuses most of its vertices after optimize_vertex_cache" (seed: u64, mut t: std.Tape) {
+    let n: u64 = 40
+    let indices: Vec<u32> = []
+    for i in 0..n * n {
+        let a = (i / n * (n + 1) + i % n).to_u32()
+        for v in [a, a + 1, a + 41, a + 1, a + 42, a + 41] { indices.push(v) }
+    }
+    for i in 1..indices.len() / 3 {
+        let j = t.pick(i + 1)
+        for k in 0..3 { indices.swap(i * 3 + k, j * 3 + k) }
+    }
+    let vertices = (n + 1) * (n + 1)
+    assert analyze_vertex_cache(vertices, indices)?.per_triangle > 2.5
+    let better = optimize_vertex_cache(vertices, indices)?
+    assert analyze_vertex_cache(vertices, better)?.per_triangle < 0.85
+}
+
+test "weld finds the first vertex at each position" (seed: u64, mut t: std.Tape) {
+    for _ in 0..4 {
+        let range = [2u64, 5, 100][t.pick(3)]
+        let points = [math.Vec3.new(whole(t.pick(range)), whole(t.pick(range)), whole(t.pick(2))) for _ in 0..t.pick(120)]
+        let remap = weld(points, [])?
+        let firsts: Vec<u64> = []
+        for i in 0..points.len() {
+            let number: u64 = 0
+            while number < firsts.len() && points[firsts[number]] != points[i] { number += 1 }
+            if number == firsts.len() { firsts.push(i) }
+            assert at(remap.table[i]) == number
+        }
+        assert remap.count == firsts.len()
+        let same = weld_with(points.len(), [], 3) { v, k => (if k == 0 { points[v].x } else if k == 1 { points[v].y } else { points[v].z }).to_bits() }?
+        assert same.table == remap.table
+    }
+}
+
+test "analysis agrees with a cache kept as a list" (seed: u64, mut t: std.Tape) {
+    let m = rough(mut t)
+    let size = 3 + t.pick(20)
+    let stats = analyze_vertex_cache(m.points.len(), m.indices, size.to_u32())?
+    let cache: Vec<u32> = []
+    let misses: u64 = 0
+    for i in m.indices {
+        if cache.contains(i) { continue }
+        misses += 1
+        cache.push(i)
+        if cache.len() > size { let _ = cache.remove(0)? }
+    }
+    assert stats.transformed == misses
+}
+
+test "each group of triangles faces the way its triangles do together" (seed: u64, mut t: std.Tape) {
+    let m = rough(mut t)
+    let triangles = m.indices.len() / 3
+    if triangles == 0 { return }
+    let groups: Vec<u32> = [0]
+    for i in 1..triangles { if t.pick(4) == 0 { groups.push(i.to_u32()) } }
+    let scores = outwardness(m.points, m.indices, groups)
+    let center = math.Vec3.ZERO
+    for p in m.points { center = center.add(p) }
+    center = center.scale(1.0 / m.points.len().to_f32())
+    for g in 0..groups.len() {
+        let end = if g + 1 < groups.len() { at(groups[g + 1]) } else { triangles }
+        let (middle, normal, total) = (math.Vec3.ZERO, math.Vec3.ZERO, 0.0f32)
+        for i in at(groups[g])..end {
+            let (a, b, c) = (m.points[at(m.indices[i * 3])], m.points[at(m.indices[i * 3 + 1])], m.points[at(m.indices[i * 3 + 2])])
+            let away = b.sub(a).cross(c.sub(a))
+            middle = middle.add(a.add(b).add(c).scale(away.length() / 3.0))
+            normal = normal.add(away)
+            total += away.length()
+        }
+        let from = middle.scale(if total == 0.0 { 0.0 } else { 1.0 / total }).sub(center)
+        assert (scores[g] - from.dot(normal.normalize_or_zero())).abs() < 0.001
+    }
+}

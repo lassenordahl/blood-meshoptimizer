@@ -1,0 +1,21 @@
+namespace shapes
+
+// The level from `lods` to draw: the last one that is less than one pixel off.
+// `pixels` is the longest side of the mesh on the screen.
+pub fn pick(levels: [blood_meshoptimizer.Simplified], pixels: f32) -> u64 {
+    let best: u64 = 0
+    for i in 0..levels.len() {
+        if levels[i].error * pixels < 1.0 { best = i }
+    }
+    best
+}
+
+pub struct Mesh { points: Vec<math.Vec3>, indices: Vec<u32> }
+
+// The same mesh, in a better order for the GPU.
+pub fn prepare(mesh: Mesh) -> Mesh fails { blood_meshoptimizer.Error } {
+    let reused = blood_meshoptimizer.optimize_vertex_cache(mesh.points.len(), mesh.indices)?
+    let ordered = blood_meshoptimizer.optimize_overdraw(mesh.points, reused)?
+    let remap = blood_meshoptimizer.optimize_vertex_fetch(mesh.points.len(), ordered)?
+    Mesh { points: remap.vertices(mesh.points), indices: remap.indices(ordered) }
+}

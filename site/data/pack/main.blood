@@ -1,0 +1,50 @@
+/// Simplifies the scan to 200,000 triangles and packs it: the number of vertices and of indices, three 16 bit numbers
+/// per vertex, then each index as how far it is below the next new vertex, 7 bits to a byte. Run `node bench/data.mjs`
+/// first, then `blood run pack.main` from the repository's root.
+namespace pack
+
+// The scan lies on its side. These are the ways the face's left, top and front point in it.
+priv const LEFT: math.Vec3 = math.Vec3.new(0.92315, 0.24441, 0.0 - 0.29675)
+priv const TOP: math.Vec3 = math.Vec3.new(0.18915, 0.0 - 0.96076, 0.0 - 0.20288)
+priv const FRONT: math.Vec3 = math.Vec3.new(0.0 - 0.33469, 0.13116, 0.0 - 0.93316)
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, blood_meshoptimizer.Error } {
+    let raw = std.sys.Fs.read("bench/data/mask.f32")?
+    let points = [math.Vec3.new(load(raw, i * 12), load(raw, i * 12 + 4), load(raw, i * 12 + 8)) for i in 0..raw.len() / 12]
+    let list = std.sys.Fs.read("bench/data/mask.u32")?
+    let indices = [std.bytes.load_u32_le(list, i * 4) for i in 0..list.len() / 4]
+    let small = blood_meshoptimizer.simplify(points, indices, 200000)?
+    let ordered = blood_meshoptimizer.optimize_vertex_cache(points.len(), small.indices)?
+    let remap = blood_meshoptimizer.optimize_vertex_fetch(points.len(), ordered)?
+    let kept = [math.Vec3.new(p.dot(LEFT), p.dot(TOP), p.dot(FRONT)) for p in remap.vertices(points)]
+    let low = kept[0]
+    let high = kept[0]
+    for p in kept {
+        low = low.min(p)
+        high = high.max(p)
+    }
+    let size = high.sub(low)
+    let scale = 65535.0 / size.x.max(size.y).max(size.z)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(kept.len().to_u32())
+    out.push_u32_le(ordered.len().to_u32())
+    for p in kept {
+        let q = p.sub(low).scale(scale)
+        for x in [q.x, q.y, q.z] { out.push_u16_le((x + 0.5).to_u16()) }
+    }
+    let next: u32 = 0
+    for i in remap.indices(ordered) {
+        let below = next - i
+        if below == 0 { next += 1 }
+        while below > 127 {
+            out.push_byte((below & 127 | 128).to_u8())
+            below = below >> 7
+        }
+        out.push_byte(below.to_u8())
+    }
+    let bytes = std.bytes.Bytes.into_vec(out)
+    std.sys.Stdio.write_out("${ordered.len() / 3} triangles, ${kept.len()} vertices, ${bytes.len()} bytes, error ${small.error}, size ${size.x} ${size.y} ${size.z}\n")?
+    std.sys.Fs.write("site/data/mask.bin", bytes)?
+}
+
+priv fn load(raw: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(raw, at)) }

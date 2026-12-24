@@ -1,0 +1,200 @@
+/// Writes the pages in `site/dist`, the docs as Markdown, and `llms.txt`. Run it from the repository's root.
+namespace site
+
+pub struct Problem { what: str }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    build() catch {
+        Problem { what } => {
+            std.sys.Stdio.eprintln("site: $what")
+            return 1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("site: couldn't read or write a file")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("site: a file isn't valid UTF-8")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let readme = std.sys.Fs.read_text("README.md")?
+    let page = std.sys.Fs.read_text("site/page.html")?
+    std.sys.Fs.make_dir_all("site/dist/docs")?
+
+    let home = std.sys.Fs.read_text("site/home.html")?
+    let runs = std.sys.Fs.read_text("bench/results.jsonl")?
+    for what in ["mask", "terrain", "textured", "cache"] { home = home.replace("{bars $what}", bars(runs, what)?) }
+    let shapes = std.sys.Fs.read_text("examples/shapes/shapes.blood")?
+    for name in ["pick", "prepare"] { home = home.replace("{code $name}", highlight(function(shapes, name)?)) }
+    write("site/dist/index.html", fill(page, Page {
+        name: "blood-meshoptimizer"
+        title: "blood-meshoptimizer: mesh simplification for Blood"
+        about: "A Blood port of meshoptimizer: mesh simplification, levels of detail, and vertex cache, overdraw and vertex fetch optimization."
+        path: ""
+        root: "./"
+        body: home
+    }))?
+
+    let example = std.sys.Fs.read_text("examples/hills/main.blood")?
+    if !readme.contains(example) { fail Problem { what: "the README's example isn't examples/hills/main.blood" } }
+    // How to use it comes first, then the API, then everything else.
+    let source = sources()?
+    check_examples(source, std.sys.Fs.read_text("examples/shapes/docs_tests.blood")?)?
+    let api = reference(source)
+    let docs = section(readme, "Install")?
+    for part in [section(readme, "Use")?, api, section(readme, "Notes")?, section(readme, "Speed")?, section(readme, "Credits")?, section(readme, "Related libraries")?, section(readme, "Versions")?, section(readme, "License")?] { docs.push(part) }
+    let body = std.sys.Fs.read_text("site/docs.html")?.replace("{menu}", menu(docs)).replace("{body}", article(docs))
+    write("site/dist/docs/index.html", fill(page, Page {
+        name: "blood-meshoptimizer docs"
+        title: "blood-meshoptimizer docs: mesh simplification in Blood"
+        about: "Install guide, examples and API reference for blood-meshoptimizer, a Blood port of meshoptimizer."
+        path: "docs/"
+        root: "../"
+        body
+    }))?
+    // The Markdown file has no page header, so it needs an introduction.
+    let intro = "A [Blood](https://blood-lang.org) port of [meshoptimizer](https://github.com/zeux/meshoptimizer), a library that simplifies triangle meshes and reorders them for faster rendering."
+    write("site/dist/docs/index.md", "# blood-meshoptimizer\n\n$intro\n\n$docs")?
+    let install = section(readme, "Install")?
+    write("site/dist/llms.txt", std.sys.Fs.read_text("site/llms.txt")?.replace("{install}\n", install))?
+}
+
+// Every file with something public in it, the main one first.
+priv fn sources() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = ""
+    for name in ["blood_meshoptimizer", "order", "remap", "analyze"] {
+        out.push(std.sys.Fs.read_text("src/$name.blood")?)
+        out.push("\n")
+    }
+    out
+}
+
+// Every line of every example in the `///` comments has to be in the file that tests them.
+priv fn check_examples(source: str, tested: str) fails { Problem } {
+    let known: Set<str> = Set.new()
+    for line in tested.lines() { known.insert(line.trim().clone()) }
+    let in_example = false
+    for line in source.lines() {
+        if !line.starts_with("///") { continue }
+        let text = line[3..line.len()].trim().clone()
+        if text == "```blood" { in_example = true } else if text == "```" { in_example = false } else if in_example && !text.starts_with("//") && !known.contains(text) {
+            fail Problem { what: "examples/shapes/docs_tests.blood doesn't have this line of an example: $text" }
+        }
+    }
+}
+
+// One `##` section of the README, heading included.
+priv fn section(readme: str, name: str) -> str fails { Problem } {
+    let start = readme.find("## $name\n") catch { std.NotFound => fail Problem { what: "the README has no section called $name" } }
+    let end = readme.find_from("\n## ", start) ?? readme.len() - 1
+    "${readme[start..end]}\n\n"
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+// `title` is for search results and `name` for link previews. `path` is the page's address inside the
+// site, and `root` leads back to the top.
+priv struct Page { name: str, title: str, about: str, path: str, root: str, body: str }
+
+priv fn fill(template: str, page: Page) -> str {
+    template.replace("{title}", page.title).replace("{name}", page.name).replace("{about}", page.about).replace("{path}", page.path).replace("{root}", page.root).replace("{body}", page.body)
+}
+
+// Turns a file's `///` comments and public signatures into Markdown.
+priv fn reference(source: str) -> str {
+    let intro = ""
+    let functions = ""
+    let methods = ""
+    let types = ""
+    let constants = ""
+    let doc = ""
+    let lines = source.lines()
+    let at: u64 = 0
+    while at < lines.len() {
+        let line = lines[at].clone()
+        at += 1
+        if line.starts_with("///") {
+            doc.push(comment(line))
+            continue
+        }
+        if line.starts_with("namespace ") && intro.is_empty() {
+            // The first line says what the page's header already does.
+            let first = doc.find("\n") ?? 0
+            intro = doc[first..doc.len()].clone()
+        }
+        if line.starts_with("pub fn ") {
+            let signature = if line.ends_with(" {") { line[0..line.len() - 2].clone() } else { line.split(" { ")[0].clone() }
+            let text = entry(name_in(line), wrapped(signature), doc)
+            if name_in(line).contains(".") { methods.push(text) } else { functions.push(text) }
+        }
+        if line.starts_with("pub struct ") || line.starts_with("pub enum ") {
+            let body = line.clone()
+            while !line.ends_with("}") && at < lines.len() {
+                let inner = lines[at].clone()
+                at += 1
+                let hidden = inner.trim().starts_with("priv ") || (inner.trim().starts_with("//") && !inner.trim().starts_with("///"))
+                if !hidden { body.push("\n$inner") }
+                if inner == "}" { break }
+            }
+            types.push(entry(name_in(line), body.replace(" {\n}", ""), doc))
+        }
+        if line.starts_with("pub const ") { constants.push(entry(name_in(line).replace(":", ""), line, doc)) }
+        if !line.starts_with("@") { doc = "" }
+    }
+    "## Functions\n$intro\n$functions$methods## Types\n\n$types## Constants\n\n$constants"
+}
+
+priv fn comment(line: str) -> str { if line.len() > 4 { "${line[4..line.len()]}\n" } else { "\n" } }
+
+// What it does, an example, its signature, then the details.
+priv fn entry(name: str, code: str, doc: str) -> str {
+    let lead = ""
+    let details = ""
+    let example = ""
+    let in_example = false
+    for line in doc.lines() {
+        if line == "```blood" { in_example = true }
+        if in_example { example.push("$line\n") } else if example.is_empty() { lead.push("$line\n") } else { details.push("$line\n") }
+        if line == "```" { in_example = false }
+    }
+    "### $name\n\n${lead.trim()}\n\n$example\n```blood\n$code\n```\n\n${details.trim()}\n\n"
+}
+
+// Puts each parameter on its own line if the signature is too wide for the page.
+priv fn wrapped(signature: str) -> str {
+    if signature.len() <= 66 { return signature.clone() }
+    let out = std.bytes.Bytes.new()
+    let depth: u64 = 0
+    let skip = false
+    for i in 0..signature.len() {
+        let c = signature.byte(i)
+        if skip {
+            skip = false
+            continue
+        }
+        if c == ')' {
+            depth -= 1
+            if depth == 0 { out.push_str("\n") }
+        }
+        out.push_byte(c)
+        if c == '(' {
+            depth += 1
+            if depth == 1 { out.push_str("\n    ") }
+        }
+        if c == ',' && depth == 1 {
+            out.push_str("\n    ")
+            skip = true
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => signature.clone() }
+}
+
+// `pub fn Cutter.new(...)` is `Cutter.new`, and `pub enum Error { ... }` is `Error`.
+priv fn name_in(line: str) -> str { line.split(" ")[2].split("(")[0].split("<")[0].clone() }

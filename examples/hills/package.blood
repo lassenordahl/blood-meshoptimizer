@@ -1,0 +1,7 @@
+/// The program in the README.
+Package {
+    name: "hills"
+    src: "."
+    entry: "hills.main"
+    deps: [Dep { name: "blood_meshoptimizer", caps: [] }, Dep { name: "math", source: .Blood, caps: [] }]
+}

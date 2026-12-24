@@ -1,0 +1,48 @@
+name: Test and publish the site
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: { BLOOD_VERSION: 0.0.19, BLOOD_CC: /usr/bin/clang-19, BLOOD_WASM_LD: /usr/bin/wasm-ld-19 }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq clang-19 lld-19
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
+          sh /tmp/install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: blood test src/random_tests.blood --seeds 40
+      - run: blood run hills.main
+      - run: ./site/build.sh
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with: { path: site/dist }
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.pages.outputs.page_url }}" }
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v5
+      - name: Tell Bing and other search engines
+        continue-on-error: true
+        run: |
+          site=https://lassenordahl.github.io/blood-meshoptimizer
+          key=946ade504f8eb91c78e7b16b0551a8e0
+          curl -fsS https://api.indexnow.org/indexnow -H 'Content-Type: application/json' -d "{
+            \"host\": \"lassenordahl.github.io\", \"key\": \"$key\", \"keyLocation\": \"$site/$key.txt\",
+            \"urlList\": [\"$site/\", \"$site/docs/\", \"$site/docs/index.md\", \"$site/llms.txt\"]
+          }"

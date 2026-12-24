@@ -1,0 +1,280 @@
+/// Simplifies triangle meshes and reorders them for faster rendering. A port of meshoptimizer 1.3,
+/// https://github.com/zeux/meshoptimizer.
+namespace blood_meshoptimizer
+
+priv const NO_LOCKS: [u8; 0] = []
+
+/// A flag for `Simplifier.simplify_with`: never collapse this vertex into another one. It can still disappear with
+/// its triangles, if `Options.prune` removes their part of the mesh or if they all collapse. It also locks the
+/// other vertices at the same position.
+pub const LOCK: u8 = 1
+/// A flag for `Simplifier.simplify_with`: keep the seam at this vertex, even with `Options.permissive`.
+pub const PROTECT: u8 = 2
+
+/// Options for `simplify` and `lods`.
+///
+/// ```blood
+/// let options = blood_meshoptimizer.Options { max_error: 0.01, lock_border: true }
+/// let small = blood_meshoptimizer.simplify(points, indices, 1000, options)?
+/// ```
+@derive(Copy)
+pub struct Options {
+    /// Stop when the next step has an estimated error above this, even if there are still too many triangles. A
+    /// fraction of the longest side of the bounding box: 0.01 is 1%. No limit by default. With attributes, their error
+    /// counts too.
+    pub max_error: f32 = std.f32.MAX
+    /// Measure `max_error` and the returned error in the units of the points instead.
+    pub absolute_error: bool = false
+    /// Keep the vertices on open borders. Use it for parts of a mesh that must still fit together, such as terrain
+    /// tiles that have the same vertices along their shared edge. It limits how few triangles are possible.
+    pub lock_border: bool = false
+    /// Remove separate parts of the mesh that are smaller than the error limit, even if their borders and seams
+    /// don't allow it otherwise. Needs `max_error`: at a high limit it can remove the whole mesh.
+    pub prune: bool = false
+    /// Collapse edges across seams, where vertices at one position have different attributes. It reaches lower
+    /// triangle counts, but can distort textures and hard edges. Vertices marked `PROTECT` keep their seams.
+    pub permissive: bool = false
+}
+
+/// Why the input was rejected.
+@derive(Copy, Eq)
+pub enum Error {
+    /// The number of indices is not a multiple of 3.
+    IncompleteTriangle
+    /// `indices[at]` is not the index of a vertex.
+    IndexOutOfRange { at: u64 }
+    /// Vertex `at` has a coordinate or an attribute that is NaN or infinite.
+    NotFinite { at: u64 }
+    /// More than 536,870,912 vertices, or about 4.2 billion indices.
+    TooLarge
+    /// A list doesn't have the length it needs: one lock per vertex, or as many attribute values as weights.
+    WrongLength
+    /// `max_error` or a weight is negative or NaN, `prune` has no `max_error`, there are more than 32 attributes, or
+    /// a cache, batch or vertex size is out of range.
+    BadOption
+}
+
+/// The result of `simplify`.
+pub struct Simplified {
+    /// Indices into the original vertices, three per triangle.
+    pub indices: Vec<u32>
+    /// An estimate of how far the surface moved, as a fraction of the longest side of the bounding box, or in the
+    /// units of the points with `Options.absolute_error`. It is not an upper bound: some points can be further off.
+    /// With attributes, it includes their error.
+    pub error: f32
+}
+
+/// Simplifies meshes and reuses its memory between calls. Use one for many meshes.
+///
+/// ```blood
+/// let simplifier = blood_meshoptimizer.Simplifier.new()
+/// for mesh in meshes {
+///     let indices = simplifier.simplify(mesh.points, mesh.indices, mesh.indices.len() / 6)?
+///     draw(mesh.points, indices)
+/// }
+/// ```
+pub struct Simplifier {
+    // The triangles: the first `count` numbers.
+    priv out: Vec<u32> = []
+    priv count: u64 = 0
+    priv error: f32 = 0.0
+    priv points: Vec<Point> = []
+    priv nodes: Vec<Node> = []
+    priv places: Vec<Place> = []
+    priv corners: Corners = Corners {}
+    priv table: Vec<u32> = []
+    priv first: Vec<u32> = []
+    priv twin: Vec<u32> = []
+    priv kinds: Vec<u8> = []
+    priv after: Vec<u32> = []
+    priv before: Vec<u32> = []
+    priv collapses: Vec<Collapse> = []
+    priv sorted: Vec<Collapse> = []
+    // Where each vertex goes in this pass, and which ones do.
+    priv moves: Vec<u32> = []
+    priv moved: Vec<u32> = []
+    priv busy: Vec<u8> = []
+    priv extras: Extras = Extras {}
+    priv origin: Origin = Origin {}
+    priv sorting: Sorting = .Auto
+    priv parts: Vec<u32> = []
+    priv part_errors: Vec<f32> = []
+    priv spheres: Vec<Sphere> = []
+}
+
+/// Creates a simplifier. It allocates on first use, and when a mesh needs more memory than the ones before.
+pub fn Simplifier.new() -> Simplifier { Simplifier {} }
+
+/// `blood_meshoptimizer.simplify` with this simplifier's memory. The returned slice is valid until its next call:
+/// use `to_vec()` to keep it.
+pub fn Simplifier.simplify(mut s: Simplifier, points: [math.Vec3], indices: [u32], triangles: u64, options: Options = Options {}) -> [u32] fails { Error } {
+    forget(mut s)
+    s.extras.count = 0
+    s.extras.wide = 0
+    begin(mut s, points.len(), indices, options)?
+    for i in 0..points.len() { s.points[i] = Point { x: points[i].x, y: points[i].y, z: points[i].z } }
+    finish(mut s, points.len(), indices.len(), triangles, NO_LOCKS, options)?
+    s.indices()
+}
+
+/// Simplifies vertices in any layout, and takes their attributes into account, such as normals, colors and texture
+/// coordinates. `value(vertex, 0)` to `value(vertex, 2)` are the position, and the attributes follow. Get the
+/// result from `Simplifier.indices`.
+///
+/// `weights` has one weight per attribute. A higher weight preserves it more, and 0 ignores it. A change of 1 /
+/// weight over some distance counts as much as moving the surface by that distance. meshoptimizer recommends about 1
+/// for normals and for colors from 0 to 1, and 10 to 100 for texture coordinates. `locks` is empty, or has `LOCK`,
+/// `PROTECT` or 0 for every vertex.
+///
+/// ```blood
+/// // Vertices with x, y, z, then a normal.
+/// simplifier.simplify_with(vertices.len(), indices, 1000, [1.0, 1.0, 1.0], [], blood_meshoptimizer.Options {}) { vertex, k =>
+///     vertices[vertex][k]
+/// }?
+/// let indices = simplifier.indices()
+///
+/// // The same, but vertex 7 stays.
+/// let locks = [0u8 for _ in vertices]
+/// locks[7] = blood_meshoptimizer.LOCK
+/// simplifier.simplify_with(vertices.len(), indices, 1000, [1.0, 1.0, 1.0], locks, blood_meshoptimizer.Options {}) { vertex, k =>
+///     vertices[vertex][k]
+/// }?
+/// ```
+pub fn Simplifier.simplify_with(mut s: Simplifier, vertices: u64, indices: [u32], triangles: u64, weights: [f32], locks: [u8], options: Options, value: (u64, u64) -> f32) fails { Error } {
+    forget(mut s)
+    if weights.len() > 32 { fail .BadOption }
+    if locks.len() != 0 && locks.len() != vertices { fail .WrongLength }
+    let used: u64 = 0
+    for w in weights {
+        if !(w >= 0.0 && w <= std.f32.MAX) { fail .BadOption }
+        if w > 0.0 { used += 1 }
+    }
+    s.extras.count = used
+    s.extras.wide = (used + 7) / 8
+    begin(mut s, vertices, indices, options)?
+    room(mut s.extras.traits, vertices * s.extras.wide, Traits {})
+    for i in 0..vertices {
+        s.points[i] = Point { x: value(i, 0), y: value(i, 1), z: value(i, 2) }
+        let to = i * s.extras.wide
+        let lanes: [f32; 8] = [0.0; 8]
+        let lane: u64 = 0
+        for k in 0..weights.len() {
+            if weights[k] == 0.0 { continue }
+            let v = value(i, 3 + k) * weights[k]
+            if !(v.abs() <= std.f32.MAX) { fail .NotFinite { at: i } }
+            lanes[lane] = v
+            lane += 1
+            if lane == 8 {
+                s.extras.traits[to] = Traits { value: std.simd.f32x8.from_array(lanes) }
+                to += 1
+                lane = 0
+                lanes = [0.0; 8]
+            }
+        }
+        if lane > 0 { s.extras.traits[to] = Traits { value: std.simd.f32x8.from_array(lanes) } }
+    }
+    finish(mut s, vertices, indices.len(), triangles, locks, options)?
+}
+
+/// The triangles of the last call. Valid until the next one.
+pub fn Simplifier.indices(s: Simplifier) -> [u32] { s.out.view_of()[0..s.count] }
+
+/// The error of the last call, as in `Simplified.error`.
+pub fn Simplifier.error(s: Simplifier) -> f32 { s.error }
+
+// Drops the last result, so that a call that fails has none.
+priv fn forget(mut s: Simplifier) {
+    s.count = 0
+    s.error = 0.0
+}
+
+priv fn check(options: Options) fails { Error } {
+    // Without a limit, `prune` would remove everything that can not get down to the target.
+    if !(options.max_error >= 0.0) || options.prune && options.max_error == std.f32.MAX { fail .BadOption }
+}
+
+// Checks and copies the triangles, and makes room for the points.
+priv fn begin(mut s: Simplifier, vertices: u64, indices: [u32], options: Options) fails { Error } {
+    check(options)?
+    inspect(vertices, indices)?
+    room(mut s.out, indices.len(), 0)
+    let to = s.out.slice_mut(0, indices.len())
+    let _ = to.copy_from(indices)
+    room(mut s.points, vertices, Point {})
+}
+
+priv fn finish(mut s: Simplifier, vertices: u64, count: u64, triangles: u64, locks: [u8], options: Options) fails { Error } {
+    for i in 0..vertices {
+        let p = s.points[i]
+        if !(p.x.abs() <= std.f32.MAX && p.y.abs() <= std.f32.MAX && p.z.abs() <= std.f32.MAX) { fail .NotFinite { at: i } }
+    }
+    s.count = count
+    let target = if triangles < count / 3 { triangles * 3 } else { count }
+    s.count = reduce(mut s, vertices, target, locks, options)
+}
+
+// Refuses bad triangles before anything is read from them.
+priv const MOST_VERTICES: u64 = 536870912
+
+priv fn inspect(vertices: u64, indices: [u32]) fails { Error } {
+    if indices.len() % 3 != 0 { fail .IncompleteTriangle }
+    if indices.len() >= NONE.to_u64() || vertices > MOST_VERTICES { fail .TooLarge }
+    let highest: u32 = 0
+    for i in indices { highest = std.num.max(highest, i) }
+    if indices.len() > 0 && highest.to_u64() >= vertices {
+        for i in 0..indices.len() {
+            if indices[i].to_u64() >= vertices { fail .IndexOutOfRange { at: i } }
+        }
+    }
+}
+
+/// Reduces a mesh to about `triangles` triangles, and returns new indices into the same `points`.
+///
+/// It stops early, with more triangles than asked for, at `Options.max_error`, or when nothing more can collapse
+/// without folding the surface or breaking its borders and seams. With a low target and no `max_error`, small meshes
+/// can lose all their triangles.
+///
+/// Triangles should share vertices. Separate vertices at the same position are a seam, for example between two
+/// materials, and seams limit how few triangles are possible. If every triangle has its own vertices, use `weld`
+/// first. Vertices that are only nearly at the same position are not connected. Points that no triangle uses still
+/// count: they enlarge the bounding box, and copies of used ones act as seams. `optimize_vertex_fetch` drops them.
+///
+/// ```blood
+/// let small = blood_meshoptimizer.simplify(points, indices, 1000)?
+/// draw(points, small.indices)
+/// ```
+pub fn simplify(points: [math.Vec3], indices: [u32], triangles: u64, options: Options = Options {}) -> Simplified fails { Error } {
+    let s = Simplifier {}
+    let _ = s.simplify(points, indices, triangles, options)?
+    let out = std.mem.take(mut s.out)
+    out.truncate(s.count)
+    Simplified { indices: out, error: s.error }
+}
+
+/// Makes a chain of levels of detail. The first level is the mesh itself. Each one after it has about half the
+/// triangles of the one before, and is made from the full mesh. The chain is shorter than `levels` if a level
+/// would save less than 15%. Attributes are not taken into account: use `Simplifier.simplify_with` for that.
+///
+/// To pick one, project its `error` to the screen: `error * size / distance * screen_height / (2 * tan(fov / 2))` is
+/// how many pixels it is off by, with `size` the longest side of the bounding box. Leave out `size` with
+/// `Options.absolute_error`.
+///
+/// ```blood
+/// for level in blood_meshoptimizer.lods(points, indices, 5)? { upload(level.indices, level.error) }
+/// ```
+pub fn lods(points: [math.Vec3], indices: [u32], levels: u64, options: Options = Options {}) -> Vec<Simplified> fails { Error } {
+    let s = Simplifier {}
+    let out: Vec<Simplified> = []
+    check(options)?
+    inspect(points.len(), indices)?
+    if levels == 0 { return out }
+    out.push(Simplified { indices: indices.to_vec(), error: 0.0 })
+    while out.len() < levels {
+        let last = out.len() - 1
+        let before = out[last].indices.len()
+        let next = s.simplify(points, indices, before / 6, options)?.to_vec()
+        if next.is_empty() || next.len().to_f64() > before.to_f64() * 0.85 { break }
+        out.push(Simplified { indices: next, error: std.num.max(s.error, out[last].error) })
+    }
+    out
+}

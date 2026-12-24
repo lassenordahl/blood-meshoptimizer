@@ -1,0 +1,104 @@
+/// Measuring how well a mesh is ordered. Ported from meshoptimizer 1.3.
+namespace blood_meshoptimizer
+
+/// How often the GPU transforms vertices, from `analyze_vertex_cache`.
+@derive(Copy, Eq)
+pub struct CacheStats {
+    /// How many times a vertex was transformed.
+    pub transformed: u64
+    /// How many batches of vertices it took. 0 is only possible for an empty mesh.
+    pub batches: u64
+    /// Transformed vertices per triangle: 0.5 is about the best for a large mesh, and 3 is the worst.
+    pub per_triangle: f32
+    /// Transformed vertices per vertex in use: 1 is the best.
+    pub per_vertex: f32
+}
+
+/// Simulates the vertex cache of a GPU, to compare a mesh before and after `optimize_vertex_cache`. The numbers are
+/// a model, not a measurement.
+///
+/// `cache` is how many vertices it holds. `batch` is the most vertices in one batch, and `group` the most triangles;
+/// 0 means no limit. 16, 0, 0 is a plain cache. 32, 32, 32 is close to NVIDIA's GPUs, and 14, 64, 128 to AMD's.
+///
+/// ```blood
+/// let stats = blood_meshoptimizer.analyze_vertex_cache(points.len(), indices)?
+/// ```
+pub fn analyze_vertex_cache(vertices: u64, indices: [u32], cache: u32 = 16, batch: u32 = 0, group: u32 = 0) -> CacheStats fails { Error } {
+    inspect(vertices, indices)?
+    if cache < 3 || batch == 1 || batch == 2 { fail .BadOption }
+    // 64 bits, because `cache` can be any number.
+    let (cache, batch, group) = (cache.to_u64(), batch.to_u64(), group.to_u64())
+    let times: Vec<u64> = Vec.filled(vertices, 0u64)
+    let now = cache + 1
+    let in_batch: u64 = 0
+    let in_group: u64 = 0
+    let transformed: u64 = 0
+    let batches: u64 = 0
+    for t in 0..indices.len() / 3 {
+        let misses: u64 = 0
+        for k in 0..3 {
+            if now - times[at(indices[t * 3 + k])] > cache { misses += 1 }
+        }
+        if group > 0 && in_group == group || batch > 0 && in_batch + misses > batch {
+            if in_batch > 0 { batches += 1 }
+            in_batch = 0
+            in_group = 0
+            now += cache + 1
+        }
+        for k in 0..3 {
+            let v = at(indices[t * 3 + k])
+            if now - times[v] > cache {
+                times[v] = now
+                now += 1
+                transformed += 1
+                in_batch += 1
+            }
+        }
+        in_group += 1
+    }
+    if in_batch > 0 { batches += 1 }
+    let used: u64 = 0
+    for t in times {
+        if t > 0 { used += 1 }
+    }
+    CacheStats { transformed, batches, per_triangle: share(transformed, indices.len() / 3), per_vertex: share(transformed, used) }
+}
+
+@inline(always)
+priv fn share(a: u64, b: u64) -> f32 { if b == 0 { 0.0 } else { a.to_f32() / b.to_f32() } }
+
+/// How much memory the GPU reads for vertices, from `analyze_vertex_fetch`.
+@derive(Copy, Eq)
+pub struct FetchStats {
+    /// Bytes read, in cache lines of 64.
+    pub bytes: u64
+    /// Bytes read per byte of the vertices in use: 1 is the best.
+    pub overfetch: f32
+}
+
+/// Simulates how a GPU reads vertices of `size` bytes, to compare a mesh before and after `optimize_vertex_fetch`.
+///
+/// ```blood
+/// let stats = blood_meshoptimizer.analyze_vertex_fetch(points.len(), indices, 12)?
+/// ```
+pub fn analyze_vertex_fetch(vertices: u64, indices: [u32], size: u64) -> FetchStats fails { Error } {
+    inspect(vertices, indices)?
+    if size == 0 || size > 65536 { fail .BadOption }
+    let seen: Vec<bool> = Vec.filled(vertices, false)
+    let lines: Vec<u64> = Vec.filled(2048, 0u64)
+    let bytes: u64 = 0
+    let used: u64 = 0
+    for i in indices {
+        if !seen[at(i)] {
+            seen[at(i)] = true
+            used += 1
+        }
+        for line in at(i) * size / 64..(at(i) * size + size + 63) / 64 {
+            if lines[line % 2048] != line + 1 {
+                lines[line % 2048] = line + 1
+                bytes += 64
+            }
+        }
+    }
+    FetchStats { bytes, overfetch: share(bytes, used * size) }
+}

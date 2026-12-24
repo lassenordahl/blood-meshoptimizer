@@ -1,0 +1,38 @@
+/// Blood code as HTML, colored by the `syntax` package.
+namespace site
+
+priv fn highlight(code: str) -> str {
+    let out = "<pre><code>"
+    let lexer = syntax.start("blood")
+    let spans: Vec<syntax.Span> = []
+    for line in code.trim().lines() {
+        spans.clear()
+        syntax.lex_line(mut lexer, line, mut spans)
+        for span in spans {
+            let text = escape(line[span.start..span.end].clone())
+            let kind = match span.tone {
+                .Keyword => "k"
+                .Comment => "c"
+                .StringLit | .Number | .Constant => "v"
+                .Function => "f"
+                _ => ""
+            }
+            if kind.is_empty() { out.push(text) } else { out.push("<span class=\"$kind\">$text</span>") }
+        }
+        out.push("\n")
+    }
+    out.push("</code></pre>")
+    out
+}
+
+priv fn escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+// One whole function from a file, by name, with the comment above it.
+priv fn function(source: str, name: str) -> str fails { Problem } {
+    let start = source.find("pub fn $name(") catch { std.NotFound => fail Problem { what: "examples/shapes has no function called $name" } }
+    let end = source.find_from("\n}\n", start) catch { std.NotFound => fail Problem { what: "$name never ends" } }
+    // Comments follow a blank line.
+    let before = source[0..start].clone()
+    let first = before.split("\n\n")
+    source[start - first[first.len() - 1].len()..end + 2].clone()
+}

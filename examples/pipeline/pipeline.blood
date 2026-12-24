@@ -1,0 +1,21 @@
+namespace pipeline
+
+pub struct Collider { points: Vec<math.Vec3>, bvh: bloodvh.Bvh }
+
+// A column around `outline`, simplified for raycasts. It stops at an estimated error of 1% of its size.
+pub fn column(outline: [math.Vec2], height: f32) -> Collider fails { blood_earcut.Error, blood_meshoptimizer.Error, bloodvh.Error } {
+    let base = [math.Vec3.new(p.x, p.y, 0.0) for p in outline]
+    let solid = blood_earcut.extrude(base, [], math.Vec3.new(0.0, 0.0, height))?
+    let small = blood_meshoptimizer.simplify(solid.positions, solid.indices, 0, blood_meshoptimizer.Options { max_error: 0.01 })?
+    let bvh = bloodvh.Bvh.build(solid.positions, small.indices)?
+    Collider { points: solid.positions, bvh }
+}
+
+test "a simplified column still stops a ray" {
+    // A circle with 400 points and a radius of 1.
+    let outline = [math.Vec2.new(std.f32.cos(i.to_f32() * 0.015707964), std.f32.sin(i.to_f32() * 0.015707964)) for i in 0..400]
+    let column = column(outline, 2.0)?
+    let ray = math.Ray.new(math.Vec3.new(5.0, 0.0, 1.0), math.Vec3.NEG_X)
+    if column.bvh.raycast(ray) is .Some(hit) { assert (hit.t - 4.0).abs() < 0.04 } else { assert false }
+    assert !column.bvh.occluded(math.Ray.new(math.Vec3.new(5.0, 1.2, 1.0), math.Vec3.NEG_X), bloodvh.RayOptions {})
+}

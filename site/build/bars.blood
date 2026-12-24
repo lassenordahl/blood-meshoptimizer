@@ -1,0 +1,40 @@
+/// Loading bars that compare the libraries, from `bench/results.jsonl`.
+namespace site
+
+@derive(std.Json)
+priv struct Run { library: str, what: str, ms: f64, triangles: u64, checksum: u64 }
+
+// One bar per library. The slowest is full width, and the others are to scale.
+priv fn bars(results: str, what: str) -> str fails { Problem } {
+    let names = ["blood-meshoptimizer", "meshoptimizer (C++)", "meshopt-pure", "meshoptimizer-rs", "meshoptimizer (npm)"]
+    let shown = ["blood-meshoptimizer", "meshoptimizer, C++", "meshopt-pure, Rust", "meshoptimizer-rs, Rust", "meshoptimizer, npm"]
+    let times: Vec<f64> = [0.0f64, 0.0, 0.0, 0.0, 0.0]
+    for line in results.lines() {
+        if line.is_empty() { continue }
+        let run = std.json.decode<Run>(line) catch { std.json.Bad { .. } => fail Problem { what: "bench/results.jsonl has a bad line: $line" } }
+        for i in 0..names.len() { if run.library == names[i] && run.what == what { times[i] = run.ms } }
+    }
+    if times[0] == 0.0 { fail Problem { what: "bench/results.jsonl has no time for $what" } }
+    let slowest: f64 = 0.0
+    for ms in times { slowest = slowest.max(ms) }
+    let work = match what {
+        "mask" => "6.2 million triangles to 617,000"
+        "terrain" => "1 million triangles to 100,000"
+        "textured" => "150,000 triangles to 37,500, with normals and UVs"
+        _ => "Vertex cache order for 1 million triangles"
+    }
+    let out = "<div class=\"bars\"><h3>$work</h3>"
+    for i in 0..names.len() {
+        // Not every library does everything.
+        if times[i] == 0.0 { continue }
+        let part = (times[i] / slowest * 1000.0).round().to_u64()
+        out.push("<span>${shown[i]}</span><span class=\"bar${if i == 0 { " is-ours" } else { "" }}\"><i style=\"--part:${part.to_f64() / 1000.0}\"></i></span><span class=\"ms\">${thousands(times[i].round().to_u64())} ms</span>")
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn thousands(n: u64) -> str {
+    let rest = "${n % 1000 + 1000}"
+    if n < 1000 { "$n" } else { "${n / 1000},${rest[1..4]}" }
+}

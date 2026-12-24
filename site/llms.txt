@@ -1,0 +1,28 @@
+# blood-meshoptimizer
+
+> A Blood (blood-lang.org) port of meshoptimizer: mesh simplification (decimation), levels of detail (LOD), vertex cache, overdraw and vertex fetch optimization, and merging of duplicate vertices.
+
+Use it when Blood code needs a triangle mesh with fewer triangles, a chain of LODs, an indexed mesh from triangle soup such as STL, or a mesh that renders faster. It works on any vertex layout, with normals, colors and texture coordinates. It is written in Blood and needs no capabilities or FFI.
+
+It does not make meshlets or triangle strips, compress meshes, read or write model files, or render. To make meshes from polygons, use blood-earcut. For raycasts, picking and collision tests, use bloodvh.
+
+{install}
+`blood map --sig 'blood_meshoptimizer.*'` lists the API. `blood show --docs blood_meshoptimizer.simplify` prints the docs of one function.
+
+## Docs
+
+- [Guide and API reference](https://lassenordahl.github.io/blood-meshoptimizer/docs/index.md): one Markdown file, with examples
+- [Simplify example](https://raw.githubusercontent.com/lassenordahl/blood-meshoptimizer/main/examples/hills/main.blood): a mesh simplified, then ordered for the GPU
+- [LOD and GPU order examples](https://raw.githubusercontent.com/lassenordahl/blood-meshoptimizer/main/examples/shapes/shapes.blood): choosing a level by its size on the screen
+- [Collision mesh example](https://raw.githubusercontent.com/lassenordahl/blood-meshoptimizer/main/examples/pipeline/pipeline.blood): a polygon extruded with blood-earcut, simplified, and put in a bloodvh tree
+- [Changelog](https://raw.githubusercontent.com/lassenordahl/blood-meshoptimizer/main/CHANGELOG.md)
+- [Source](https://github.com/lassenordahl/blood-meshoptimizer)
+
+## Credits
+
+- [meshoptimizer](https://github.com/zeux/meshoptimizer) by Arseny Kapoulkine: the library this is ported from (MIT license)
+
+## Related
+
+- [bloodvh](https://lassenordahl.github.io/bloodvh/llms.txt): raycasts, closest points and overlap tests for triangle meshes
+- [blood-earcut](https://lassenordahl.github.io/blood-earcut/llms.txt): polygon triangulation and extrusion

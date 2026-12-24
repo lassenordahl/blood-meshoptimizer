@@ -1,0 +1,9 @@
+/// The scenes on the site.
+Package {
+    name: "viewer"
+    src: "."
+    entry: "viewer.start"
+    deps: [Dep { name: "blood_meshoptimizer", caps: [] }, Dep { name: "math", source: .Blood, caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["mask_*", "levels_*", "order_*"] }
+}

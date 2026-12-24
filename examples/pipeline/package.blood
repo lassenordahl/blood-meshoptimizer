@@ -1,0 +1,12 @@
+/// Three libraries on one mesh: blood-earcut extrudes a polygon, blood-meshoptimizer simplifies the solid, and
+/// bloodvh casts rays at it.
+Package {
+    name: "pipeline"
+    src: "."
+    deps: [
+        Dep { name: "blood_meshoptimizer", caps: [] }, Dep { name: "math", source: .Blood, caps: [] }
+        Dep { name: "blood_earcut", source: .Git { url: "https://github.com/lassenordahl/blood-earcut.git", tag: "v0.1.0" }, caps: [] }
+        Dep { name: "bloodvh", source: .Git { url: "https://github.com/lassenordahl/bloodvh.git", tag: "v0.1.0" }, caps: [] }
+    ]
+    caps: []
+}

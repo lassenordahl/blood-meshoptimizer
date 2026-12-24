@@ -1,0 +1,224 @@
+/// A picture made of square cells: a few dithered reds, with a smooth white outline around things.
+namespace viewer
+
+// The order in which an 8 by 8 square of cells fills up as it gets brighter.
+priv const DITHER: [u8; 64] = [
+    0u8, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+    3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
+]
+
+// What a cell can be, from dark to bright. The pattern above mixes each with the next.
+priv const REDS: [[u8; 3]; 11] = [
+    [0u8, 0, 0], [28, 3, 9], [56, 6, 18], [86, 11, 27], [119, 18, 36], [152, 24, 46]
+    [193, 41, 63], [234, 58, 80], [255, 83, 102], [255, 116, 129], [255, 150, 156]
+]
+
+pub struct Picture {
+    // In pixels, and in cells.
+    priv width: u64 = 1
+    priv height: u64 = 1
+    priv cell: u64 = 1
+    priv wide: u64 = 1
+    priv tall: u64 = 1
+    // How bright each cell is, and how far away. What's empty is infinitely far.
+    priv light: Vec<f32> = []
+    priv depth: Vec<f32> = []
+    // How much nearer a cell has to be than the one next to it to get an outline, and how white
+    // outlines are.
+    priv edge: f32 = 0.35
+    priv outline: f32 = 0.96
+    // How much of an outline is on each pixel.
+    priv ink: Vec<f32> = []
+}
+
+pub fn Picture.resize(mut p: Picture, width: u64, height: u64, cell: u64) {
+    p.width = width
+    p.height = height
+    p.cell = cell
+    p.wide = (width + cell - 1) / cell
+    p.tall = (height + cell - 1) / cell
+    p.light = [0.0f32 for _ in 0..p.wide * p.tall]
+    p.depth = [std.f32.INFINITY for _ in 0..p.wide * p.tall]
+    p.ink = [0.0f32 for _ in 0..width * height]
+}
+
+pub fn Picture.clear(mut p: Picture) {
+    for light in mut p.light { light = 0.0 }
+    for depth in mut p.depth { depth = std.f32.INFINITY }
+}
+
+/// Fills a triangle, given in cells. `at` says how far away and how bright it is at a cell's middle,
+/// and the nearest thing wins. Triangles that share a side leave no crack between them.
+@inline
+pub fn Picture.cover(mut p: Picture, a: math.Vec2, b: math.Vec2, c: math.Vec2, at: (f32, f32) -> (f32, f32)) {
+    let top = a.y.min(b.y).min(c.y).max(0.0)
+    let bottom = a.y.max(b.y).max(c.y).min(p.tall.to_f32())
+    let left = a.x.min(b.x).min(c.x).max(0.0)
+    let right = a.x.max(b.x).max(c.x).min(p.wide.to_f32())
+    if top >= bottom || left >= right { return }
+    for row in (top + 0.5).to_u64()..std.num.min((bottom + 0.5).to_u64(), p.tall) {
+        let y = row.to_f32() + 0.5
+        // A row meets a triangle between two of its sides.
+        let low = std.f32.INFINITY
+        let high = std.f32.NEG_INFINITY
+        if (a.y > y) != (b.y > y) {
+            let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)
+            low = low.min(x)
+            high = high.max(x)
+        }
+        if (b.y > y) != (c.y > y) {
+            let x = b.x + (c.x - b.x) * (y - b.y) / (c.y - b.y)
+            low = low.min(x)
+            high = high.max(x)
+        }
+        if (c.y > y) != (a.y > y) {
+            let x = c.x + (a.x - c.x) * (y - c.y) / (a.y - c.y)
+            low = low.min(x)
+            high = high.max(x)
+        }
+        if low >= high || high <= 0.0 { continue }
+        for column in (low.max(0.0) + 0.5).to_u64()..std.num.min((high + 0.5).to_u64(), p.wide) {
+            let (far, light) = at(column.to_f32() + 0.5, y)
+            let i = row * p.wide + column
+            if far >= p.depth[i] { continue }
+            p.depth[i] = far
+            p.light[i] = light
+        }
+    }
+}
+
+/// Turns the cells into RGBA, with an outline around everything nearer than what's next to it.
+pub fn Picture.develop(mut p: Picture, mut out: [u8]) {
+    for y in 0..p.tall {
+        for x in 0..p.wide {
+            let pattern = (DITHER[y % 8 * 8 + x % 8].to_f32() + 0.5) / 64.0
+            let light = soft_light(p, x, y)
+            let red = if light > 0.0 { REDS[((light + 0.05) * 10.0 + pattern).min(10.0).to_u64()] } else { REDS[0] }
+            fill(p, mut out, x, y, red[0], red[1], red[2])
+        }
+    }
+    draw_outline(mut p, mut out)
+}
+
+// A cell's light, blended with its neighbors on the same surface.
+priv fn soft_light(p: Picture, x: u64, y: u64) -> f32 {
+    let depth = p.depth[y * p.wide + x]
+    if !std.f32.is_finite(depth) { return 0.0 }
+    let sum: f32 = 0.0
+    let total: f32 = 0.0
+    for row in std.num.max(y, 1) - 1..std.num.min(y + 2, p.tall) {
+        for column in std.num.max(x, 1) - 1..std.num.min(x + 2, p.wide) {
+            let at = row * p.wide + column
+            if (p.depth[at] - depth).abs() > p.edge { continue }
+            let weight: f32 = if row == y { 1.0 } else { 0.33 }
+            if column != x { weight *= 0.33 }
+            sum += p.light[at] * weight
+            total += weight
+        }
+    }
+    sum / total
+}
+
+// Each cell on an outline spreads its ink over the pixels around it. Where enough gathers there's
+// a line, which is smoother than the cells are.
+priv fn draw_outline(mut p: Picture, mut out: [u8]) {
+    let reach = p.cell * 2
+    let middle = (p.cell.to_f32() - 1.0) / 2.0
+    // How much ink lands on a pixel, by how far it is from the first one in reach.
+    let spread = [spread_at((i.to_f32() - reach.to_f32() - middle) / p.cell.to_f32()) for i in 0..reach * 2 + p.cell]
+    for y in 0..p.tall {
+        for x in 0..p.wide {
+            if !is_outline(p, x, y) { continue }
+            for i in 0..spread.len() {
+                let row = y * p.cell + i
+                if row < reach || row - reach >= p.height { continue }
+                for j in 0..spread.len() {
+                    let column = x * p.cell + j
+                    if column < reach || column - reach >= p.width { continue }
+                    p.ink[(row - reach) * p.width + column - reach] += spread[i] * spread[j]
+                }
+            }
+        }
+    }
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let ink = p.ink[y * p.width + x]
+            if ink == 0.0 { continue }
+            if ink > 0.18 { p.blend(mut out, x.to_f32(), y.to_f32(), smooth((ink - 0.18) / 0.44) * p.outline) }
+            // Clean for the next frame.
+            p.ink[y * p.width + x] = 0.0
+        }
+    }
+}
+
+// A bell curve that adds up to 1 over the cells.
+priv fn spread_at(cells: f32) -> f32 { std.f32.exp(0.0 - cells * cells / 0.9) * 0.5947 }
+
+// Whether something much nearer starts right beside this cell.
+priv fn is_outline(p: Picture, x: u64, y: u64) -> bool {
+    let at = y * p.wide + x
+    let near = p.depth[at] - p.edge
+    if x > 0 && p.depth[at - 1] < near { return true }
+    if x + 1 < p.wide && p.depth[at + 1] < near { return true }
+    if y > 0 && p.depth[at - p.wide] < near { return true }
+    y + 1 < p.tall && p.depth[at + p.wide] < near
+}
+
+priv fn fill(p: Picture, mut out: [u8], x: u64, y: u64, red: u8, green: u8, blue: u8) {
+    for row in y * p.cell..std.num.min((y + 1) * p.cell, p.height) {
+        for column in x * p.cell..std.num.min((x + 1) * p.cell, p.width) {
+            let at = (row * p.width + column) * 4
+            out[at] = red
+            out[at + 1] = green
+            out[at + 2] = blue
+            out[at + 3] = 255
+        }
+    }
+}
+
+/// Makes a pixel whiter.
+pub fn Picture.blend(p: Picture, mut out: [u8], x: f32, y: f32, strength: f32) {
+    if !(x >= 0.0 && y >= 0.0 && x < p.width.to_f32() && y < p.height.to_f32()) { return }
+    let at = (y.to_u64() * p.width + x.to_u64()) * 4
+    for channel in 0..3 {
+        let under = out[at + channel].to_f32()
+        out[at + channel] = (under + (255.0 - under) * strength).to_u8()
+    }
+}
+
+/// Draws a line from one pixel to another.
+pub fn Picture.stroke(p: Picture, mut out: [u8], from: math.Vec2, to: math.Vec2, strength: f32, thick: u64) {
+    let (wide, tall) = (p.width.to_f32(), p.height.to_f32())
+    if from.x.max(to.x) < 0.0 || from.y.max(to.y) < 0.0 || from.x.min(to.x) > wide || from.y.min(to.y) > tall { return }
+    let steps = (to.x - from.x).abs().max((to.y - from.y).abs()).max(1.0).min(4000.0)
+    for i in 0..steps.to_u64() {
+        let part = i.to_f32() / steps
+        let x = from.x + (to.x - from.x) * part
+        let y = from.y + (to.y - from.y) * part
+        for down in 0..thick { for right in 0..thick { p.blend(mut out, x + right.to_f32(), y + down.to_f32(), strength) } }
+    }
+}
+
+priv fn mix(from: f32, to: f32, part: f32) -> f32 { from + (to - from) * part }
+
+// 0 below 0, 1 above 1, and an even curve between them.
+priv fn smooth(x: f32) -> f32 {
+    let t = x.max(0.0).min(1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+// A number from 0 to 1 that looks random, and is always the same for the same `seed`.
+priv fn random(seed: u64) -> f32 {
+    let n = (seed % 2147483648 * 1103515245 + 12345) % 2147483648
+    n = ((n ^ (n >> 15)) * 48271 + 11) % 2147483647
+    n = ((n ^ (n >> 13)) * 69621 + 7) % 2147483647
+    (n % 100003).to_f32() / 100003.0
+}
+
+// Whether something is in front of a point, or it is outside of the picture.
+pub fn Picture.is_hidden(p: Picture, at: math.Vec3) -> bool {
+    if !(at.x >= 0.0 && at.y >= 0.0 && at.x < p.wide.to_f32() && at.y < p.tall.to_f32()) { return true }
+    p.depth[at.y.to_u64() * p.wide + at.x.to_u64()] < at.z - 0.03
+}

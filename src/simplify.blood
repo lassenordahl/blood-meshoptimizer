@@ -1,0 +1,824 @@
+/// The simplifier: passes of edge collapses, cheapest first. Ported from meshoptimizer 1.3.
+namespace blood_meshoptimizer
+
+// Everything a collapse needs to know about a vertex, in one cache line. The quadric is only kept up to date at
+// the first vertex of each position.
+@repr(C)
+@align(64)
+@derive(Copy)
+priv struct Node {
+    priv p: Point = Point {}
+    // The first vertex at the same position, by its number in the mesh that came in, times 8, plus the kind of
+    // vertex. Comparing two tells which came first.
+    priv tag: u32 = 0
+    priv q: Quadric = Quadric {}
+}
+
+// What a neighbor needs to know about a vertex: where it is, and which vertex it has become in this pass.
+@repr(C)
+@align(16)
+@derive(Copy)
+priv struct Place { priv p: Point = Point {}, priv now: u32 = 0 }
+
+@inline(always)
+priv fn rank_of(n: Node) -> u32 { n.tag >> 3 }
+
+// The first vertex at the position of `v`, where the quadric is. Inside and on a border there is only one.
+@inline(always)
+priv fn home(nodes: [Node], first: [u32], v: u32) -> u64 { at(if nodes[at(v)].tag & 7 < 2 { v } else { first[at(v)] }) }
+
+@inline(always)
+priv fn kind_of(n: Node) -> u8 { (n.tag & 7).to_u8() }
+
+// Moving vertex `from` onto vertex `to`, and the squared error of doing so. If the mesh is sorted, `place` is where
+// the edge is in the mesh that came in.
+@repr(C)
+@align(16)
+@derive(Copy)
+priv struct Collapse { priv from: u32 = 0, priv to: u32 = 0, priv error: f32 = 0.0, priv place: u32 = 0 }
+
+// Collapses are sorted by the exponent of their error and 4 bits of its mantissa. Errors far above 1 share a bin.
+priv const BINS: u64 = 2560
+
+// Attributes of the vertices, scaled by their weights, and their quadrics.
+priv struct Extras {
+    priv count: u64 = 0
+    // Each vertex has `wide` in a row, enough for `count` attributes.
+    priv wide: u64 = 0
+    priv traits: Vec<Traits> = []
+    priv quadrics: Vec<Quadric> = []
+    // The first vertex at each position.
+    priv first: Vec<u32> = []
+}
+
+@inline(always)
+priv fn bin_of(error: f32) -> u64 { std.num.min((error.to_bits() << 1) >> 20, 2559u32).to_u64() }
+
+// Simplifies `s.out` in place. `s.points` holds the positions as they came in. Returns the number of indices left.
+priv fn reduce(mut s: Simplifier, vertices: u64, target: u64, locks: [u8], options: Options) -> u64 {
+    let count = s.count
+    s.error = 0.0
+    if count <= target { return count }
+    room(mut s.corners.offsets, vertices + 1, 0)
+    room(mut s.corners.list, count, Corner {})
+    room(mut s.first, vertices, 0)
+    room(mut s.twin, vertices, 0)
+    room(mut s.kinds, vertices, 0)
+    room(mut s.after, vertices, 0)
+    room(mut s.before, vertices, 0)
+    room(mut s.nodes, vertices, Node {})
+    room(mut s.places, vertices, Place {})
+    room(mut s.moves, vertices, 0)
+    room(mut s.busy, vertices, 0)
+    let first = s.first.slice_mut(0, vertices)
+    let twin = s.twin.slice_mut(0, vertices)
+    let kinds = s.kinds.slice_mut(0, vertices)
+    let after = s.after.slice_mut(0, vertices)
+    let before = s.before.slice_mut(0, vertices)
+    let nodes = s.nodes.slice_mut(0, vertices)
+    let places = s.places.slice_mut(0, vertices)
+    let moves = s.moves.slice_mut(0, vertices)
+    let busy = s.busy.slice_mut(0, vertices)
+    let points = s.points.slice_mut(0, vertices)
+
+    let sorted = s.sorting == .Always || s.sorting == .Auto && scattered(s.out.view_of()[0..count], vertices)
+    if sorted {
+        let all = s.out.slice_mut(0, count)
+        arrange(mut s.origin, mut points, mut s.extras, mut all)
+    }
+    if sorted && locks.len() > 0 {
+        s.origin.locks.clear()
+        for v in s.origin.vertices.view_of()[0..vertices] { s.origin.locks.push(locks[at(v)]) }
+    }
+    let triangles = if sorted { s.origin.sorted.view_of()[0..count] } else { s.out.view_of()[0..count] }
+    connect(mut s.corners, triangles, vertices, [])
+    let shared = match_positions(points, mut s.table, mut first, mut twin)
+    classify(mut kinds, mut after, mut before, s.corners, first, twin, if sorted && locks.len() > 0 { s.origin.locks.view_of() } else { locks }, options)
+    let extent = rescale(mut points)
+    for i in 0..vertices { 
+        nodes[i] = Node { p: points[i], tag: (if sorted { s.origin.vertices[at(first[i])] } else { first[i] }) << 3 | kinds[i].to_u32() }
+        places[i] = Place { p: points[i], now: i.to_u32() }
+    }
+    // These add up floats, so they need the triangles as they came in.
+    measure(mut nodes, first, s.out.view_of()[0..count], after, before)
+    room(mut s.extras.first, vertices, 0)
+    let copy = s.extras.first.slice_mut(0, vertices)
+    let _ = copy.copy_from(first)
+    if s.extras.count > 0 { measure_attributes(mut s.extras, nodes, s.out.view_of()[0..count]) }
+    if sorted {
+        let to = s.out.slice_mut(0, count)
+        let _ = to.copy_from(s.origin.sorted.view_of()[0..count])
+    }
+
+    let parts: u64 = 0
+    let next_part: f32 = 0.0
+    if options.prune {
+        room(mut s.parts, vertices, 0)
+        let part_of = s.parts.slice_mut(0, vertices)
+        parts = find_parts(mut part_of, s.out.view_of()[0..count], first)
+        room(mut s.part_errors, parts, 0.0)
+        let part_errors = s.part_errors.slice_mut(0, parts)
+        room(mut s.spheres, parts, Sphere {})
+        let spheres = s.spheres.slice_mut(0, parts)
+        measure_parts(mut part_errors, mut spheres, part_of, points, if sorted { s.origin.renamed.view_of()[0..vertices] } else { first[0..0] })
+        next_part = std.f32.MAX
+        for i in 0..parts { next_part = std.num.min(next_part, s.part_errors[i]) }
+    }
+
+    let capacity = most_collapses(s.corners.offsets.view_of()[0..vertices + 1], kinds, count)
+    room(mut s.collapses, capacity, Collapse {})
+    room(mut s.sorted, capacity, Collapse {})
+    for i in 0..vertices { moves[i] = i.to_u32() }
+
+    let scale: f32 = if options.absolute_error { extent } else { 1.0 }
+    let limit = (options.max_error * options.max_error) / (scale * scale)
+    let worst: f32 = 0.0
+    let worst_position: f32 = 0.0
+    // Whether `corners` already matches the triangles.
+    let connected = !shared
+    while count > target {
+        if !connected { connect(mut s.corners, s.out.view_of()[0..count], vertices, first[0..if shared { vertices } else { 0 }]) }
+        connected = false
+        let order = if sorted { s.origin.triangles.view_of() } else { first[0..0] }
+        let list = s.collapses.slice_mut(0, capacity)
+        let found = find_collapses(mut list, s.out.view_of()[0..count], nodes, twin, after, before, s.extras, order)
+        if found == TOO_MANY {
+            // meshoptimizer drops the last ones, so find them all to know which those are.
+            room(mut s.collapses, count + 3, Collapse {})
+            let all = s.collapses.slice_mut(0, count + 3)
+            found = find_collapses(mut all, s.out.view_of()[0..count], nodes, twin, after, before, s.extras, order)
+            if found + 3 > capacity {
+                let some = s.collapses.slice_mut(0, found)
+                some.sort_unstable_by(|a, b| a.place.cmp(b.place))
+                let i = capacity - 2
+                while i < found && some[i].place / 3 == some[i - 1].place / 3 { i += 1 }
+                found = std.num.min(found, i)
+            }
+        }
+        if found == 0 { break }
+        s.moved.clear()
+        busy.fill(0)
+        worst = collapse(mut s.moved, mut moves, mut places, mut busy, mut s.sorted, s.collapses.view_of()[0..found], s.corners, kinds, sorted, if shared { first } else { first[0..0] }, twin, after, before, (count - target) / 3, limit, worst)
+        if s.moved.is_empty() { break }
+        worst_position = merge_quadrics(mut nodes, mut s.extras, s.moved, moves, worst_position)
+        if s.extras.count == 0 { worst_position = worst }
+        follow_borders(mut after, moves)
+        follow_borders(mut before, moves)
+        let kept = s.out.slice_mut(0, count)
+        count = drop_triangles(mut kept, moves, if shared { first } else { first[0..0] }, mut s.origin.triangles, sorted)
+        for v in s.moved { moves[at(v)] = v }
+        if options.prune && count > target && next_part <= worst_position {
+            let rest = s.out.slice_mut(0, count)
+            let (left, next) = prune_parts(mut rest, s.parts, s.part_errors, worst_position, mut s.origin.triangles, sorted)
+            count = left
+            next_part = next
+        }
+    }
+    // Still short of the target: remove separate parts up to the error limit.
+    let stale = true
+    while options.prune && count > target && next_part <= limit {
+        let cutoff = std.num.min(next_part * 1.5, limit)
+        let removed: f32 = 0.0
+        for i in 0..parts {
+            let e = s.part_errors[i]
+            if e > removed && e <= cutoff { removed = e }
+        }
+        let rest = s.out.slice_mut(0, count)
+        let (left, next) = prune_parts(mut rest, s.parts, s.part_errors, cutoff, mut s.origin.triangles, sorted)
+        next_part = next
+        if left == count && !stale { break }
+        stale = false
+        count = left
+        worst = std.num.max(worst, removed)
+    }
+    s.error = worst.sqrt() * scale
+    if sorted {
+        let left = s.out.slice_mut(0, count)
+        restore(mut s.origin, mut left)
+    }
+    count
+}
+
+// Moves the points into a unit cube, and returns the size of the largest side before that.
+@inline(never)
+priv fn rescale(mut points: [Point]) -> f32 {
+    let lo = Point { x: std.f32.MAX, y: std.f32.MAX, z: std.f32.MAX }
+    let hi = Point { x: - std.f32.MAX, y: - std.f32.MAX, z: - std.f32.MAX }
+    for i in 0..points.len() {
+        let p = points[i]
+        lo = Point { x: std.num.min(lo.x, p.x), y: std.num.min(lo.y, p.y), z: std.num.min(lo.z, p.z) }
+        hi = Point { x: std.num.max(hi.x, p.x), y: std.num.max(hi.y, p.y), z: std.num.max(hi.z, p.z) }
+    }
+    let size = minus(hi, lo)
+    let extent = std.num.max(std.num.max(std.num.max(0.0, size.x), size.y), size.z)
+    let scale: f32 = if extent == 0.0 { 0.0 } else { 1.0 / extent }
+    for i in 0..points.len() {
+        let p = minus(points[i], lo)
+        points[i] = Point { x: p.x * scale, y: p.y * scale, z: p.z * scale }
+    }
+    extent
+}
+
+@inline(always)
+priv fn add_quadric(mut nodes: [Node], first: [u32], v: u32, q: Quadric) {
+    let r = home(nodes, first, v)
+    nodes[r].q = plus(nodes[r].q, q)
+}
+
+// Fills in the quadrics: every triangle, a trace of the vertex itself, then borders and seams.
+@inline(never)
+priv fn measure(mut nodes: [Node], first: [u32], indices: [u32], after: [u32], before: [u32]) {
+    let special = false
+    let triangles = indices.len() / 3
+    let t: u64 = 0
+    while t + 4 <= triangles {
+        let c = indices[t * 3..t * 3 + 12]
+        let p0 = four(nodes[at(c[0])].p, nodes[at(c[3])].p, nodes[at(c[6])].p, nodes[at(c[9])].p)
+        let p1 = four(nodes[at(c[1])].p, nodes[at(c[4])].p, nodes[at(c[7])].p, nodes[at(c[10])].p)
+        let p2 = four(nodes[at(c[2])].p, nodes[at(c[5])].p, nodes[at(c[8])].p, nodes[at(c[11])].p)
+        let n = cross4(minus4(p1, p0), minus4(p2, p0))
+        let area = std.simd.f32x4.sqrt(dot4(n, n))
+        // `over`: a triangle without an area keeps its zero normal.
+        let flat = area <= std.simd.f32x4.splat(0.0)
+        let length = std.simd.f32x4.select(flat, std.simd.f32x4.splat(1.0), area)
+        let unit = Points { x: n.x / length, y: n.y / length, z: n.z / length }
+        let d = std.simd.f32x4.neg(dot4(unit, p0))
+        let w = std.simd.f32x4.sqrt(area)
+        for k in 0..4 {
+            let normal = Point { x: std.simd.f32x4.lane(unit.x, k), y: std.simd.f32x4.lane(unit.y, k), z: std.simd.f32x4.lane(unit.z, k) }
+            let q = from_plane(normal, std.simd.f32x4.lane(d, k), std.simd.f32x4.lane(w, k))
+            for e in 0..3 { add_quadric(mut nodes, first, c[k * 3 + e], q) }
+        }
+        t += 4
+    }
+    while t < triangles {
+        let c = indices[t * 3..t * 3 + 3]
+        let q = from_triangle(nodes[at(c[0])].p, nodes[at(c[1])].p, nodes[at(c[2])].p, 1.0)
+        for e in 0..3 { add_quadric(mut nodes, first, c[e], q) }
+        t += 1
+    }
+    for i in 0..nodes.len() {
+        special = special || kind_of(nodes[i]) != INSIDE
+        if at(first[i]) == i {
+            // Keeps the triangulation tidy on flat areas, without affecting the shape or the error.
+            let w = weight_of(nodes[i].q) * 0.0000001
+            nodes[i].q = with_share(plus(nodes[i].q, from_point(nodes[i].p, w)))
+        }
+    }
+    if !special { return }
+    for t in 0..indices.len() / 3 {
+        for e in 0..3 {
+            let i0 = indices[t * 3 + e]
+            let i1 = indices[t * 3 + (e + 1) % 3]
+            let k0 = kind_of(nodes[at(i0)])
+            let k1 = kind_of(nodes[at(i1)])
+            if k0 == INSIDE || k1 == INSIDE { continue }
+            let line0 = k0 == BORDER || k0 == SEAM
+            let line1 = k1 == BORDER || k1 == SEAM
+            if !line0 && !line1 && k0 != FRINGE && k1 != FRINGE { continue }
+            // Border and seam edges only count along their own line.
+            if line0 && after[at(i0)] != i1 || line1 && before[at(i1)] != i0 { continue }
+            if (k0 == FRINGE || k1 == FRINGE) && (k0 == COMPLEX || k1 == COMPLEX) { continue }
+            let weight: f32 = if k0 == SEAM || k1 == SEAM { 0.5 } else { 10.0 }
+            let p0 = nodes[at(i0)].p
+            let p1 = nodes[at(i1)].p
+            let p2 = nodes[at(indices[t * 3 + (e + 2) % 3])].p
+            let flat = from_triangle(p0, p1, p2, weight)
+            let q = plus(from_edge(p0, p1, p2, weight), Quadric { linear: flat.linear * vector(1.0, 1.0, 1.0, 0.0), ..flat })
+            let f0 = home(nodes, first, i0)
+            let f1 = home(nodes, first, i1)
+            nodes[f0].q = plus(nodes[f0].q, q)
+            nodes[f1].q = plus(nodes[f1].q, q)
+        }
+    }
+    for i in 0..nodes.len() { nodes[i].q = with_share(nodes[i].q) }
+}
+
+// Fills in the quadrics of the attributes: for each, how far it is from what its triangles would interpolate.
+@inline(never)
+priv fn measure_attributes(mut extras: Extras, nodes: [Node], indices: [u32]) {
+    let wide = extras.wide
+    room(mut extras.quadrics, nodes.len(), Quadric {})
+    let quadrics = extras.quadrics.slice_mut(0, nodes.len())
+    let traits = extras.traits.slice_mut(0, nodes.len() * wide)
+    quadrics.fill(Quadric {})
+    let count = indices.len() / 3
+    for t in 0..count {
+        if t % 32 == 0 { warm_corners(quadrics, traits, wide, nodes, indices[t * 3..std.num.min(t + 32, count) * 3]) }
+        let a = at(indices[t * 3])
+        let b = at(indices[t * 3 + 1])
+        let c = at(indices[t * 3 + 2])
+        let p0 = nodes[a].p
+        let v0 = minus(nodes[b].p, p0)
+        let v1 = minus(nodes[c].p, p0)
+        let normal = cross(v0, v1)
+        let w = dot(normal, normal).sqrt() * 0.5
+        let d00 = dot(v0, v0)
+        let d01 = dot(v0, v1)
+        let d11 = dot(v1, v1)
+        let below = d00 * d11 - d01 * d01
+        let r: f32 = if below == 0.0 { 0.0 } else { 1.0 / below }
+        let g1 = Point { x: (d11 * v0.x - d01 * v1.x) * r, y: (d11 * v0.y - d01 * v1.y) * r, z: (d11 * v0.z - d01 * v1.z) * r }
+        let g2 = Point { x: (d00 * v1.x - d01 * v0.x) * r, y: (d00 * v1.y - d01 * v0.y) * r, z: (d00 * v1.z - d01 * v0.z) * r }
+        let q = Quadric { linear: vector(0.0, 0.0, 0.0, w) }
+        let ws = std.simd.f32x4.splat(w)
+        for j in 0..wide {
+            let a0 = traits[a * wide + j].value
+            let a1 = traits[b * wide + j].value - a0
+            let a2 = traits[c * wide + j].value - a0
+            let gx = eight(g1.x) * a1 + eight(g2.x) * a2
+            let gy = eight(g1.y) * a1 + eight(g2.y) * a2
+            let gz = eight(g1.z) * a1 + eight(g2.z) * a2
+            let gw = a0 - eight(p0.x) * gx - eight(p0.y) * gy - eight(p0.z) * gz
+            let xs = std.simd.f32x8.to_array(gx)
+            let ys = std.simd.f32x8.to_array(gy)
+            let zs = std.simd.f32x8.to_array(gz)
+            let ds = std.simd.f32x8.to_array(gw)
+            for k in 0..std.num.min(extras.count - j * 8, 8u64) {
+                let slope = vector(xs[k], ys[k], zs[k], ds[k])
+                q = Quadric {
+                    square: q.square + ws * (slope * slope), mixed: q.mixed + ws * vector(ys[k] * xs[k], zs[k] * ys[k], zs[k] * xs[k], 0.0)
+                    linear: q.linear + ws * vector(xs[k] * ds[k], ys[k] * ds[k], zs[k] * ds[k], 0.0)
+                }
+            }
+            let g = Traits { x: eight(w) * gx, y: eight(w) * gy, z: eight(w) * gz, w: eight(w) * gw, value: gx }
+            for v in [a, b, c] { add_slopes(mut traits[v * wide + j], g) }
+        }
+        for v in [a, b, c] { quadrics[v] = plus(quadrics[v], q) }
+    }
+}
+
+@inline(never)
+priv fn warm_corners(quadrics: [Quadric], traits: [Traits], wide: u64, nodes: [Node], corners: [u32]) {
+    let sum = std.simd.f32x8.splat(0.0)
+    let sums = std.simd.f32x4.splat(0.0)
+    for v in corners {
+        sums = sums + quadrics[at(v)].linear
+        sum = sum + eight(nodes[at(v)].p.x)
+        for j in 0..wide {
+            let t = traits[at(v) * wide + j]
+            sum = sum + t.x + t.z + t.value
+        }
+    }
+    let _ = std.simd.f32x8.lane(sum, 0).to_bits().black_box()
+    let _ = std.simd.f32x4.lane(sums, 3).to_bits().black_box()
+}
+
+@inline(always)
+priv fn eight(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+
+// Adds how the attributes change, and leaves the values alone.
+@inline(always)
+priv fn add_slopes(mut a: Traits, b: Traits) { a = Traits { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w, value: a.value } }
+
+// The squared error of the attributes of vertex `from`, when it gets the position and the attributes of `to`.
+priv fn Extras.error(e: Extras, from: u32, to: u32, p: Point) -> f32 {
+    let q = e.quadrics[at(from)]
+    let w = eight(weight_of(q))
+    let r = evaluate(q, p)
+    for j in 0..e.wide {
+        let g = e.traits[at(from) * e.wide + j]
+        let v = e.traits[at(to) * e.wide + j].value
+        let slope = eight(p.x) * g.x + eight(p.y) * g.y + eight(p.z) * g.z + g.w
+        let parts = std.simd.f32x8.to_array(v * (v * w - eight(2.0) * slope))
+        // The unused ones are 0.
+        r = r + parts[0] + parts[1] + parts[2] + parts[3] + parts[4] + parts[5] + parts[6] + parts[7]
+    }
+    r.abs()
+}
+
+// The most collapses that `find_collapses` can return: edges with a twin are only used once.
+priv fn most_collapses(offsets: [u32], kinds: [u8], count: u64) -> u64 {
+    let twice: u64 = 0
+    for i in 0..kinds.len() {
+        if kinds[i] == INSIDE || kinds[i] == SEAM { twice += (offsets[i + 1] - offsets[i]).to_u64() }
+    }
+    count - twice / 2 + 3
+}
+
+// Returned by `find_collapses` for a sorted mesh if there may be no room for all.
+priv const TOO_MANY: u64 = 18446744073709551615
+
+// Lists the edges that can collapse, each in its cheaper direction. Like meshoptimizer, it stops before a triangle
+// that there may be no room for. That only happens with damaged meshes.
+@overflow(wrap)
+@inline(never)
+priv fn find_collapses(mut collapses: [Collapse], indices: [u32], nodes: [Node], twin: [u32], after: [u32], before: [u32], extras: Extras, order: [u32]) -> u64 {
+    let found: u64 = 0
+    // Half of the edges are twins of others, in no pattern that a branch predictor could learn. So each block of
+    // triangles is filtered without branches first, which also loads its vertices all at once.
+    let edges: [Corner; 387] = [Corner {}; 387]
+    let places: [u32; 387] = [0; 387]
+    let sorted = order.len() > 0
+    let start: u64 = 0
+    let end = indices.len() / 3
+    while start < end {
+        let stop = std.num.min(start + 128, end)
+        let n: u64 = 0
+        for t in start..stop {
+            let a = indices[t * 3]
+            let b = indices[t * 3 + 1]
+            let c = indices[t * 3 + 2]
+            let ta = nodes[at(a)].tag
+            let tb = nodes[at(b)].tag
+            let tc = nodes[at(c)].tag
+            let odd = (ta | tb | tc) & 7 != 0
+            let place = (if sorted { order[t] } else { t.to_u32() }) * 3
+            edges[n] = Corner { next: a, prev: b }
+            places[n] = place
+            n += if odd || ta > tb { 1 } else { 0 }
+            edges[n] = Corner { next: b, prev: c }
+            places[n] = place + 1
+            n += if odd || tb > tc { 1 } else { 0 }
+            edges[n] = Corner { next: c, prev: a }
+            places[n] = place + 2
+            n += if odd || tc > ta { 1 } else { 0 }
+        }
+        if extras.wide > 0 { warm_attributes(extras, edges[0..n]) }
+        if found + n + 3 > collapses.len() {
+            if sorted && collapses.len() < indices.len() + 3 { return TOO_MANY }
+            for i in 0..n {
+                if (i == 0 || places[i] / 3 != places[i - 1] / 3) && found + 3 > collapses.len() { return found }
+                let now = consider(mut collapses, found, edges[i].next, edges[i].prev, nodes, twin, after, before, extras)
+                if now > found { collapses[found].place = places[i] }
+                found = now
+            }
+        } else if sorted {
+            for i in 0..n {
+                let now = consider(mut collapses, found, edges[i].next, edges[i].prev, nodes, twin, after, before, extras)
+                if now > found { collapses[found].place = places[i] }
+                found = now
+            }
+        } else {
+            for e in edges[0..n] { found = consider(mut collapses, found, e.next, e.prev, nodes, twin, after, before, extras) }
+        }
+        start = stop
+    }
+    found
+}
+
+// Loads the attributes of the ends of `edges` all at once, rather than one at a time as each is needed.
+@inline(never)
+priv fn warm_attributes(extras: Extras, edges: [Corner]) {
+    let sum = std.simd.f32x8.splat(0.0)
+    let sums = std.simd.f32x4.splat(0.0)
+    for e in edges {
+        for v in [at(e.next), at(e.prev)] {
+            sums = sums + extras.quadrics[v].linear
+            for j in 0..extras.wide {
+                let t = extras.traits[v * extras.wide + j]
+                sum = sum + t.x + t.z + t.value
+            }
+        }
+    }
+    let _ = std.simd.f32x8.lane(sum, 0).to_bits().black_box()
+    let _ = std.simd.f32x4.lane(sums, 3).to_bits().black_box()
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn consider(mut collapses: [Collapse], found: u64, i0: u32, i1: u32, nodes: [Node], twin: [u32], after: [u32], before: [u32], extras: Extras) -> u64 {
+    let n0 = nodes[at(i0)]
+    let n1 = nodes[at(i1)]
+    // Too short to collapse, or its twin comes up elsewhere.
+    if (n0.tag | n1.tag) & 7 != 0 {
+        if rank_of(n0) == rank_of(n1) { return found }
+        let k0 = kind_of(n0)
+        let k1 = kind_of(n1)
+        if TWINS[k0.to_u64()] >> k1.to_u32() & 1 != 0 && n1.tag > n0.tag { return found }
+        let to1 = COLLAPSES[k0.to_u64()] >> k1.to_u32() & 1 != 0
+        let to0 = COLLAPSES[k1.to_u64()] >> k0.to_u32() & 1 != 0
+        if !to0 && !to1 { return found }
+        // Two borders with an edge between them that is on neither.
+        if (k0 == BORDER || k0 == SEAM) && k1 != INSIDE && after[at(i0)] != i1 { return found }
+        if (k1 == BORDER || k1 == SEAM) && k0 != INSIDE && before[at(i1)] != i0 { return found }
+        if !(to0 && to1) || extras.count > 0 || extras.first[at(i0)] != i0 || extras.first[at(i1)] != i1 {
+            collapses[found] = if to1 { weigh(i0, i1, to0, nodes, twin, after, before, extras) } else { weigh(i1, i0, false, nodes, twin, after, before, extras) }
+            return found + 1
+        }
+    } else if n1.tag >= n0.tag {
+        return found
+    } else if extras.count > 0 {
+        collapses[found] = weigh(i0, i1, true, nodes, twin, after, before, extras)
+        return found + 1
+    }
+    let forward = error_at(n0.q, n1.p)
+    let back = error_at(n1.q, n0.p)
+    collapses[found] = if back < forward { Collapse { from: i1, to: i0, error: back } } else { Collapse { from: i0, to: i1, error: forward } }
+    found + 1
+}
+
+// The cheaper way to collapse an edge, or only from i0 to i1 unless `either`.
+priv fn weigh(i0: u32, i1: u32, either: bool, nodes: [Node], twin: [u32], after: [u32], before: [u32], extras: Extras) -> Collapse {
+    let n0 = nodes[at(i0)]
+    let n1 = nodes[at(i1)]
+    let forward = error_at(nodes[home(nodes, extras.first, i0)].q, n1.p)
+    let back = if either { error_at(nodes[home(nodes, extras.first, i1)].q, n0.p) } else { std.f32.MAX }
+    if extras.count > 0 {
+        forward += extras.error(i0, i1, n1.p)
+        if either { back += extras.error(i1, i0, n0.p) }
+        let k0 = kind_of(n0)
+        let k1 = kind_of(n1)
+        if k0 == SEAM {
+            let (s0, s1) = across_seam(i0, i1, twin, after, before)
+            forward += extras.error(s0, s1, nodes[at(s1)].p)
+            if either { back += extras.error(s1, s0, nodes[at(s0)].p) }
+        } else {
+            if k0 == COMPLEX || k0 == FRINGE {
+                let v = twin[at(i0)]
+                while v != i0 {
+                    let to = target_of(v, i1, extras.first, after, before)
+                    forward += extras.error(v, to, nodes[at(to)].p)
+                    v = twin[at(v)]
+                }
+            }
+            if either && (k1 == COMPLEX || k1 == FRINGE) {
+                let v = twin[at(i1)]
+                while v != i1 {
+                    let to = target_of(v, i0, extras.first, after, before)
+                    back += extras.error(v, to, nodes[at(to)].p)
+                    v = twin[at(v)]
+                }
+            }
+        }
+    }
+    if either && back < forward { Collapse { from: i1, to: i0, error: back } } else { Collapse { from: i0, to: i1, error: if back < forward { back } else { forward } } }
+}
+
+// The edge on the other side of a seam from i0-i1.
+priv fn across_seam(i0: u32, i1: u32, twin: [u32], after: [u32], before: [u32]) -> (u32, u32) {
+    let s0 = twin[at(i0)]
+    let s1 = if after[at(i0)] == i1 { before[at(s0)] } else { after[at(s0)] }
+    (s0, if s1 == NONE { twin[at(i1)] } else { s1 })
+}
+
+// Which of the vertices at the position of `to` vertex `v` should move to. Follows open edges, so that it stays on
+// its own side of a seam.
+priv fn target_of(v: u32, to: u32, first: [u32], after: [u32], before: [u32]) -> u32 {
+    let place = first[at(to)]
+    let a = after[at(v)]
+    let b = before[at(v)]
+    if a != NONE && first[at(a)] == place {
+        a
+    } else if b != NONE && first[at(b)] == place {
+        b
+    } else {
+        to
+    }
+}
+
+// Performs one pass of collapses, cheapest first, until about `goal` triangles are gone. A vertex takes part in one
+// at most, because the errors are not updated during a pass. Lists the vertices that moved in `moved`, in
+// ascending order for each collapse. `first` is empty if no vertices share a position. Returns the largest
+// squared error so far.
+@overflow(wrap)
+@inline(never)
+priv fn collapse(mut moved: Vec<u32>, mut moves: [u32], mut places: [Place], mut busy: [u8], mut sorted: Vec<Collapse>, collapses: [Collapse], corners: Corners, kinds: [u8], by_place: bool, first: [u32], twin: [u32], after: [u32], before: [u32], goal: u64, limit: f32, so_far: f32) -> f32 {
+    let worst = so_far
+    let offsets = corners.offsets.view_of()
+    let list = corners.list.view_of()
+    let shared = first.len() > 0
+    // A counting sort by `bin_of` that keeps ties in order. Most passes only get to part of the collapses, so the
+    // rest are sorted when they are needed.
+    let starts: [u32; 2561] = [0; 2561]
+    let lowest = BINS
+    let highest: u64 = 0
+    for i in 0..collapses.len() {
+        let bin = bin_of(collapses[i].error)
+        starts[bin + 1] += 1
+        lowest = std.num.min(lowest, bin)
+        highest = std.num.max(highest, bin)
+    }
+    for i in lowest..highest + 1 { starts[i + 1] += starts[i] }
+    let bins = lowest
+    let ready: u64 = 0
+    let gone: u64 = 0
+    // Most collapses remove two triangles.
+    let edges = goal / 2
+    // Reads whose only purpose is to have the memory ready.
+    let warmed: u32 = 0
+    for i in 0..collapses.len() {
+        if i >= ready || edges >= ready && edges < collapses.len() {
+            let want = std.num.min(std.num.max(i, edges) + collapses.len() / 8 + 1, collapses.len())
+            let from = bins
+            while at(starts[bins]) < want { bins += 1 }
+            let before = ready
+            ready = at(starts[bins])
+            sort_bins(mut sorted, collapses, mut starts, from, bins)
+            if by_place { sort_ties(mut sorted, before, starts, from, bins) }
+        }
+        if i % AHEAD == 0 { warmed ^= warm(sorted.view_of()[0..ready], i, busy, offsets, list, places) }
+        let c = sorted[i]
+        if c.error > limit || gone >= goal { break }
+        // Each collapse rules out others nearby, so go somewhat past the error at which the goal would be met.
+        let most = if edges < collapses.len() { 1.5 * sorted[edges].error } else { std.f32.MAX }
+        if c.error > most && c.error > worst && gone > goal / 6 { break }
+        if busy[at(c.from)] | busy[at(c.to)] != 0 { continue }
+        let r0 = if shared { first[at(c.from)] } else { c.from }
+        let r1 = if shared { first[at(c.to)] } else { c.to }
+        if would_flip(offsets, list, places, r0, r1) {
+            edges += 1
+            continue
+        }
+        let kind = kinds[at(c.from)]
+        let start = moved.len()
+        moves[at(c.from)] = c.to
+        if kind == COMPLEX || kind == FRINGE {
+            let v = twin[at(c.from)]
+            while v != c.from {
+                moves[at(v)] = target_of(v, c.to, first, after, before)
+                v = twin[at(v)]
+            }
+            // The circle starts at the lowest and then descends.
+            list_ascending(mut moved, r0, twin)
+        } else if kind == SEAM {
+            let (s0, s1) = across_seam(c.from, c.to, twin, after, before)
+            moves[at(s0)] = s1
+            moved.push(std.num.min(c.from, s0))
+            if s0 != c.from { moved.push(std.num.max(c.from, s0)) }
+        } else {
+            moved.push(c.from)
+        }
+        for j in start..moved.len() { places[at(moved[j])].now = moves[at(moved[j])] }
+        busy[at(c.from)] = 1
+        busy[at(c.to)] = 1
+        if shared {
+            for end in [c.from, c.to] {
+                let v = twin[at(end)]
+                while v != end {
+                    busy[at(v)] = 1
+                    v = twin[at(v)]
+                }
+            }
+        }
+        gone += if kind == BORDER { 1 } else { 2 }
+        worst = std.num.max(worst, c.error)
+    }
+    let _ = warmed.black_box()
+    worst
+}
+
+priv const AHEAD: u64 = 16
+
+// Loads what the collapses after the next few need. They are all over the mesh, so each one would wait for memory
+// several times in a row, but these reads can wait side by side. The offsets of a vertex come first, then its
+// corners, then its neighbors.
+@overflow(wrap)
+@inline(never)
+priv fn warm(sorted: [Collapse], i: u64, busy: [u8], offsets: [u32], list: [Corner], places: [Place]) -> u32 {
+    let sum: u32 = 0
+    if i + 4 * AHEAD > sorted.len() { return sum }
+    for c in sorted[i + 3 * AHEAD..i + 4 * AHEAD] { sum ^= offsets[at(c.from)] ^ busy[at(c.from)].to_u32() ^ busy[at(c.to)].to_u32() }
+    for c in sorted[i + 2 * AHEAD..i + 3 * AHEAD] {
+        if busy[at(c.from)] | busy[at(c.to)] == 0 { sum ^= list[at(offsets[at(c.from)]) % list.len()].next }
+    }
+    for c in sorted[i + AHEAD..i + 2 * AHEAD] {
+        if busy[at(c.from)] | busy[at(c.to)] != 0 { continue }
+        for j in at(offsets[at(c.from)])..at(offsets[at(c.from) + 1]) { sum ^= places[at(list[j].next)].now }
+    }
+    sum
+}
+
+// Copies the collapses in some of the bins to their place in the order. `starts` of those bins move to their ends.
+@overflow(wrap)
+@inline(never)
+priv fn sort_bins(mut sorted: Vec<Collapse>, collapses: [Collapse], mut starts: [u32], from: u64, to: u64) {
+    for i in 0..collapses.len() {
+        let c = collapses[i]
+        let bin = bin_of(c.error)
+        if bin < from || bin >= to { continue }
+        sorted[at(starts[bin])] = c
+        starts[bin] += 1
+    }
+}
+
+// Puts the collapses in each bin in the order that they would have had without sorting the mesh.
+@inline(never)
+priv fn sort_ties(mut sorted: Vec<Collapse>, before: u64, ends: [u32], from: u64, to: u64) {
+    let start = before
+    for bin in from..to {
+        let end = at(ends[bin])
+        if end < start + 2 { 
+            start = end
+            continue
+        }
+        let ties = sorted.slice_mut(start, end)
+        start = end
+        ties.sort_unstable_by(|a, b| a.place.cmp(b.place))
+    }
+}
+
+priv fn list_ascending(mut moved: Vec<u32>, lowest: u32, twin: [u32]) {
+    moved.push(lowest)
+    let start = moved.len()
+    let v = twin[at(lowest)]
+    while v != lowest {
+        moved.push(v)
+        v = twin[at(v)]
+    }
+    let i = start
+    let j = moved.len()
+    while i + 1 < j {
+        j -= 1
+        moved.swap(i, j)
+        i += 1
+    }
+}
+
+// Whether moving r0 onto r1 turns any of its triangles over, apart from those that vanish.
+@overflow(wrap)
+@inline(never)
+priv fn would_flip(offsets: [u32], list: [Corner], places: [Place], r0: u32, r1: u32) -> bool {
+    let c = same_four(places[at(r0)].p)
+    let d = same_four(places[at(r1)].p)
+    let next = at(offsets[at(r0)])
+    let end = at(offsets[at(r0) + 1])
+    let around: [Corner; 36] = [Corner {}; 36]
+    while next < end {
+        let stop = std.num.min(next + 32, end)
+        let n: u64 = 0
+        // Two of the triangles usually touch r1, in no pattern to predict, so there is no branch for them.
+        for corner in list[next..stop] {
+            let a = places[at(corner.next)].now
+            let b = places[at(corner.prev)].now
+            around[n] = Corner { next: a, prev: b }
+            n += if a != r1 && b != r1 && a != b { 1 } else { 0 }
+        }
+        if n > 0 {
+            // Fill up the last four with copies of the last one.
+            let last = around[n - 1]
+            around[n] = last
+            around[n + 1] = last
+            around[n + 2] = last
+            let i: u64 = 0
+            while i < n {
+                let a = four(places[at(around[i].next)].p, places[at(around[i + 1].next)].p, places[at(around[i + 2].next)].p, places[at(around[i + 3].next)].p)
+                let b = four(places[at(around[i].prev)].p, places[at(around[i + 1].prev)].p, places[at(around[i + 2].prev)].p, places[at(around[i + 3].prev)].p)
+                if any_flips(a, b, c, d) { return true }
+                i += 4
+            }
+        }
+        next = stop
+    }
+    false
+}
+
+// Adds the quadrics of the vertices that moved to where they went.
+@inline(never)
+priv fn merge_quadrics(mut nodes: [Node], mut extras: Extras, moved: [u32], moves: [u32], so_far: f32) -> f32 {
+    let worst = so_far
+    let wide = extras.wide
+    for i in 0..moved.len() {
+        let i0 = at(moved[i])
+        let i1 = at(moves[i0])
+        let r0 = home(nodes, extras.first, moved[i])
+        let r1 = home(nodes, extras.first, moves[i0])
+        if i0 == r0 {
+            nodes[r1].q = with_share(plus(nodes[r1].q, nodes[r0].q))
+        }
+        if wide > 0 {
+            extras.quadrics[i1] = plus(extras.quadrics[i1], extras.quadrics[i0])
+            for j in 0..wide {
+                let g = extras.traits[i0 * wide + j]
+                add_slopes(mut extras.traits[i1 * wide + j], g)
+            }
+            // The errors of collapses include the attributes here, so the distance is worked out again.
+            if i0 == r0 { worst = std.num.max(worst, error_at(nodes[r0].q, nodes[r1].p)) }
+        }
+    }
+    worst
+}
+
+// Updates the ends of open edges after collapses.
+@inline(never)
+priv fn follow_borders(mut ends: [u32], moves: [u32]) {
+    for i in 0..ends.len() {
+        let e = ends[i]
+        if e == NONE { continue }
+        let to = moves[at(e)]
+        // The edge itself collapsed, against its direction: take the one after it.
+        ends[i] = if at(to) != i { to } else if ends[at(e)] == NONE { NONE } else { moves[at(ends[at(e)])] }
+    }
+}
+
+// Moves the corners of the triangles, and drops those with two corners in one place.
+@overflow(wrap)
+@inline(never)
+priv fn drop_triangles(mut indices: [u32], moves: [u32], first: [u32], mut order: Vec<u32>, sorted: bool) -> u64 {
+    let shared = first.len() > 0
+    let kept: u64 = 0
+    for t in 0..indices.len() / 3 {
+        let a = moves[at(indices[t * 3])]
+        let b = moves[at(indices[t * 3 + 1])]
+        let c = moves[at(indices[t * 3 + 2])]
+        indices[kept] = a
+        indices[kept + 1] = b
+        indices[kept + 2] = c
+        let ra = if shared { first[at(a)] } else { a }
+        let rb = if shared { first[at(b)] } else { b }
+        let rc = if shared { first[at(c)] } else { c }
+        if sorted { order[kept / 3] = order[t] }
+        kept += if ra != rb && ra != rc && rb != rc { 3 } else { 0 }
+    }
+    kept
+}

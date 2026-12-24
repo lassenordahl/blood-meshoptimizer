@@ -1,0 +1,7 @@
+/// Makes `site/data/mask.bin`, the mesh on the front page, from the full scan in `bench/data`.
+Package {
+    name: "pack"
+    src: "."
+    entry: "pack.main"
+    deps: [Dep { name: "blood_meshoptimizer", caps: [] }, Dep { name: "math", source: .Blood, caps: [] }]
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "bench"
+    src: "."
+    entry: "bench.main"
+    deps: [Dep { name: "blood_meshoptimizer" }, Dep { name: "math", source: .Blood }]
+}

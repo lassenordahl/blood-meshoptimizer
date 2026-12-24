@@ -1,0 +1,9 @@
+/// A port of meshoptimizer: simplifies triangle meshes, builds levels of detail (LOD), and reorders meshes
+/// for faster rendering. For games, 3D scans, terrain and glTF models.
+Package {
+    name: "blood_meshoptimizer"
+    version: "0.1.0"
+    src: "src"
+    deps: [Dep { name: "math", source: .Blood }]
+    caps: []
+}
