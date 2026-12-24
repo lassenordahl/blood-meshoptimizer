@@ -32,7 +32,7 @@ The name is always lowercase: blood-meshoptimizer. In code, and as a package, it
 | `site/preview/render.mjs` | Redraws the link preview, the README's picture and the icons |
 
 - Run `blood test` as you go, then `blood check && blood lint` once at the end.
-- After changing anything in `src`, also run `blood test src/random_tests.blood --seeds 400`, and `bench/same.sh`.
+- After changing anything in `src`, also run `bench/seeds.sh`, and `bench/same.sh`.
   Nothing may differ.
 - The same output as meshoptimizer 1.3, bit for bit, is a promise. A faster way that changes one index or error is a bug.
   The C++ reference is built with `-ffp-contract=off`, because fused multiply-adds change the result.
