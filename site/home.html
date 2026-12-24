@@ -1,14 +1,14 @@
 <main class="hero">
-<figure><canvas data-kind="mask" tabindex="0" role="img" aria-label="A life mask of Abraham Lincoln, made of triangles. Drag or use the arrow keys to turn it."></canvas></figure>
+<figure><canvas data-kind="heart" tabindex="0" role="img" aria-label="A human heart with its arteries and veins, made of triangles. Drag or use the arrow keys to turn it."></canvas></figure>
 <div class="beside">
 <header>
 <h1>blood-<wbr>meshoptimizer</h1>
-<p>Mesh simplification and vertex cache optimization. A <a href="https://blood-lang.org">Blood</a> port of <a href="https://github.com/zeux/meshoptimizer">meshoptimizer</a>.</p>
+<p>Mesh simplification, levels of detail and vertex cache optimization. A <a href="https://blood-lang.org">Blood</a> port of <a href="https://github.com/zeux/meshoptimizer">meshoptimizer</a>.</p>
 <p><a href="./docs/">Docs</a> · <a href="https://github.com/lassenordahl/blood-meshoptimizer">GitHub</a></p>
 </header>
 <div class="controls">
-<label for="triangles"><b data-is="triangles">6,000</b> of 199,998 triangles</label>
-<input id="triangles" type="range" min="0" max="1000" value="585">
+<label for="triangles"><b data-is="triangles">18,000</b> of 199,994 triangles</label>
+<input id="triangles" type="range" min="0" max="1000" value="400">
 <dl><div><dt>Error</dt><dd data-is="error">–</dd></div><div><dt>Time</dt><dd data-is="ms">–</dd></div></dl>
 </div>
 </div>
@@ -32,10 +32,10 @@
 </div>
 {code pick}
 </div>
-<figure><canvas data-kind="levels" tabindex="0" role="img" aria-label="The mask five times, from 24,000 triangles to 1,500. Drag or use the arrow keys to turn them."></canvas></figure>
+<figure><canvas data-kind="levels" tabindex="0" role="img" aria-label="The heart five times, from 24,000 triangles to 1,500. Drag or use the arrow keys to turn them."></canvas></figure>
 </section>
 <section class="example is-split">
-<figure><canvas data-kind="order" tabindex="0" role="img" aria-label="The mask twice, drawn triangle by triangle. On the left they appear all over it, and on the right next to each other."></canvas></figure>
+<figure><canvas data-kind="order" tabindex="0" role="img" aria-label="The heart twice, drawn triangle by triangle. On the left they appear all over it, and on the right next to each other."></canvas></figure>
 <div>
 <div>
 <h2>Triangle order</h2>
@@ -62,8 +62,10 @@
 </div>
 <p>Lower is better. Single-threaded. <a href="./docs/#speed">Full results</a></p>
 </section>
+<section class="related">
+{related}</section>
 <footer class="other">
 <p>blood-meshoptimizer is a port of <a href="https://github.com/zeux/meshoptimizer">meshoptimizer</a> by Arseny Kapoulkine (MIT license).</p>
-<p>Data: <a href="https://3d.si.edu/object/3d/abraham-lincoln-mills-life-mask:c02c239d-5ebf-4a7a-a368-e2288bbf4b31">Abraham Lincoln Mills Life Mask</a>, Smithsonian Institution (<a href="https://sketchfab.com/3d-models/abraham-lincoln-mills-life-mask-a888a9926abb4691a0b91d4eee24b61e">CC0</a>).</p>
+<p>Heart: <a href="https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html">BodyParts3D</a>, © The Database Center for Life Science licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC Attribution 4.0 International</a>. Its parts are joined into one mesh and simplified.</p>
 </footer>
 <script type="module" src="./{assets}/home.js"></script>

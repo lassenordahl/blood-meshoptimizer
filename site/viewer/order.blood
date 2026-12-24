@@ -1,4 +1,4 @@
-/// The order of the triangles: the mask drawn triangle by triangle, in a random order and in the order of
+/// The order of the triangles: the heart drawn triangle by triangle, in a random order and in the order of
 /// `optimize_vertex_cache`.
 namespace viewer
 
@@ -50,7 +50,7 @@ pub fn order_cut(view: u64) {
     }
 }
 
-/// Draws for 9 seconds, then shows the whole mask for 3.
+/// Draws for 9 seconds, then shows the whole heart for 3.
 @export("order_move")
 pub fn order_move(view: u64, seconds: f32) {
     std.hot.with_box_mut<Order, ()>(view) { mut s => s.part = (seconds % 12.0 / 9.0).min(1.0) }

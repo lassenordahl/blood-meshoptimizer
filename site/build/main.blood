@@ -31,10 +31,12 @@ priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malfo
     for what in ["mask", "terrain", "textured", "cache"] { home = home.replace("{bars $what}", bars(runs, what)?) }
     let shapes = std.sys.Fs.read_text("examples/shapes/shapes.blood")?
     for name in ["pick", "prepare"] { home = home.replace("{code $name}", highlight(function(shapes, name)?)) }
+    let related = section(readme, "Related libraries")?
+    home = home.replace("{related}", section_html(related))
     write("site/dist/index.html", fill(page, Page {
         name: "blood-meshoptimizer"
-        title: "blood-meshoptimizer: mesh simplification for Blood"
-        about: "A Blood port of meshoptimizer: mesh simplification, levels of detail, and vertex cache, overdraw and vertex fetch optimization."
+        title: "blood-meshoptimizer: mesh simplification and LOD for Blood"
+        about: "A Blood port of meshoptimizer: mesh simplification (decimation), levels of detail (LOD), and vertex cache, overdraw and vertex fetch optimization."
         path: ""
         root: "./"
         body: home
@@ -47,12 +49,12 @@ priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malfo
     check_examples(source, std.sys.Fs.read_text("examples/shapes/docs_tests.blood")?)?
     let api = reference(source)
     let docs = section(readme, "Install")?
-    for part in [section(readme, "Use")?, api, section(readme, "Notes")?, section(readme, "Speed")?, section(readme, "Credits")?, section(readme, "Related libraries")?, section(readme, "Versions")?, section(readme, "License")?] { docs.push(part) }
+    for part in [section(readme, "Use")?, api, section(readme, "Notes")?, section(readme, "Speed")?, section(readme, "Credits")?, related, section(readme, "Versions")?, section(readme, "License")?] { docs.push(part) }
     let body = std.sys.Fs.read_text("site/docs.html")?.replace("{menu}", menu(docs)).replace("{body}", article(docs))
     write("site/dist/docs/index.html", fill(page, Page {
         name: "blood-meshoptimizer docs"
         title: "blood-meshoptimizer docs: mesh simplification in Blood"
-        about: "Install guide, examples and API reference for blood-meshoptimizer, a Blood port of meshoptimizer."
+        about: "Install guide, examples and API reference for blood-meshoptimizer, a Blood port of meshoptimizer: simplify meshes, make LODs, weld vertices and optimize for the GPU."
         path: "docs/"
         root: "../"
         body

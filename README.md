@@ -1,6 +1,6 @@
 # blood-meshoptimizer
 
-[![A life mask of Abraham Lincoln in red, with its triangles outlined.](site/preview/card.png)](https://lassenordahl.github.io/blood-meshoptimizer/)
+[![A human heart with its arteries and veins in red, with its triangles outlined.](site/preview/card.png)](https://lassenordahl.github.io/blood-meshoptimizer/)
 
 A [Blood](https://blood-lang.org) port of [meshoptimizer](https://github.com/zeux/meshoptimizer),
 a library that simplifies triangle meshes and reorders them for faster rendering.
@@ -118,8 +118,7 @@ i9-11900K under Linux.
 | Overdraw order, 999,698 triangles | 17 | **12** | 13 | 14 | – |
 | Vertex fetch order, 999,698 triangles | 5.9 | **3.5** | 4.1 | 3.9 | – |
 
-The first mesh is the full scan of the [mask](#credits), and the one with normals is a smaller
-version of it. The others are generated. All libraries return the same triangles.
+The first mesh is a [3D scan](#credits), and the one with normals is a smaller version of it. The others are generated. All libraries return the same triangles.
 
 - For the first row, most of the difference is from sorting the vertices of the scan before
   simplifying. The other libraries work in the order of the file.
@@ -157,7 +156,10 @@ simplification, vertex cache, overdraw, vertex fetch, vertex merging and analysi
 - Vertex cache optimization is based on [Linear-Speed Vertex Cache Optimisation](https://tomforsyth1000.github.io/papers/fast_vert_cache_opt.html)
   by Tom Forsyth, and overdraw optimization on [Fast Triangle Reordering for Vertex Locality and Reduced Overdraw](https://gfx.cs.princeton.edu/pubs/Sander_2007_%3ETR/tipsy.pdf)
   by Pedro Sander, Diego Nehab and Joshua Barczak.
-- Demo and benchmark mesh: [Abraham Lincoln Mills Life Mask](https://3d.si.edu/object/3d/abraham-lincoln-mills-life-mask:c02c239d-5ebf-4a7a-a368-e2288bbf4b31),
+- Demo mesh: [BodyParts3D](https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html), © The Database
+  Center for Life Science licensed under [CC Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
+  Its parts are joined into one mesh and simplified.
+- Benchmark mesh: [Abraham Lincoln Mills Life Mask](https://3d.si.edu/object/3d/abraham-lincoln-mills-life-mask:c02c239d-5ebf-4a7a-a368-e2288bbf4b31),
   Smithsonian Institution, listed as CC0 on [its Sketchfab page](https://sketchfab.com/3d-models/abraham-lincoln-mills-life-mask-a888a9926abb4691a0b91d4eee24b61e).
 
 ## Related libraries
@@ -170,11 +172,12 @@ simplification, vertex cache, overdraw, vertex fetch, vertex merging and analysi
 
 ## Versions
 
-Tested with Blood 0.0.19. 0.1.x releases have no breaking changes. See the
+Tested with Blood 0.0.19 and 0.0.22. 0.1.x releases have no breaking changes. See the
 [changelog](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/CHANGELOG.md).
 
 ## License
 
-[MIT](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/LICENSE). The file also contains the
-license of [meshoptimizer](https://github.com/zeux/meshoptimizer). This project is not affiliated
-with it.
+[MIT](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/LICENSE). The licenses of
+[meshoptimizer](https://github.com/zeux/meshoptimizer) and of the demo mesh are in
+[`NOTICE`](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/NOTICE). This project is not
+affiliated with meshoptimizer.

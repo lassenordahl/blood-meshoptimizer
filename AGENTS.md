@@ -26,8 +26,8 @@ The name is always lowercase: blood-meshoptimizer. In code, and as a package, it
 | `bench/run.sh` | Times it against the C++ library, its Rust ports and its npm package, and writes `bench/results.jsonl`, which the site's bars come from |
 | `bench/same.sh` | Compares every number with the C++ library |
 | `site/` | The website: `site/build.sh` writes `site/dist` |
-| `site/viewer` | The scenes on the front page: `mask`, `levels` and `order`, one file each |
-| `site/data` | The scan, simplified and packed by `site/data/pack` |
+| `site/viewer` | The scenes on the front page: `heart`, `levels` and `order`, one file each |
+| `site/data` | The heart. `heart.sh` makes it from BodyParts3D: `heart.py` joins the parts in Blender, and `pack` simplifies and packs the result |
 | `site/llms.txt` | What a coding agent reads to decide if blood-meshoptimizer fits. The build adds the install lines |
 | `site/preview/render.mjs` | Redraws the link preview, the README's picture and the icons |
 
@@ -42,6 +42,8 @@ The name is always lowercase: blood-meshoptimizer. In code, and as a package, it
   made from them. A new file with public items goes in `sources` in `site/build/main.blood`.
 - A test has to be able to catch a real bug: break the code on purpose and watch it fail.
 - A `Simplifier` that simplifies the same mesh again must not allocate.
+- `workspace.blood` pins the version of Blood. To move to a new one, change it there and in
+  `.github/workflows/ci.yml`, and run `blood pkg update`, because the lockfile is tied to it.
 - 0.1.x only adds and fixes. A breaking change means 0.2.0.
 - To release: update `version` in `package.blood`, `CHANGELOG.md` and the README's install line, push, try that line
   in an empty project with the commit instead of the tag, and only then push a tag such as `v0.1.1`.

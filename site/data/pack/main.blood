@@ -1,22 +1,17 @@
-/// Simplifies the scan to 200,000 triangles and packs it: the number of vertices and of indices, three 16 bit numbers
-/// per vertex, then each index as how far it is below the next new vertex, 7 bits to a byte. Run `node bench/data.mjs`
-/// first, then `blood run pack.main` from the repository's root.
+/// Simplifies the heart to 200,000 triangles and packs it: the number of vertices and of indices, three 16 bit numbers
+/// per vertex, then each index as how far it is below the next new vertex, 7 bits to a byte. Run by `site/data/heart.sh`.
 namespace pack
 
-// The scan lies on its side. These are the ways the face's left, top and front point in it.
-priv const LEFT: math.Vec3 = math.Vec3.new(0.92315, 0.24441, 0.0 - 0.29675)
-priv const TOP: math.Vec3 = math.Vec3.new(0.18915, 0.0 - 0.96076, 0.0 - 0.20288)
-priv const FRONT: math.Vec3 = math.Vec3.new(0.0 - 0.33469, 0.13116, 0.0 - 0.93316)
-
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, blood_meshoptimizer.Error } {
-    let raw = std.sys.Fs.read("bench/data/mask.f32")?
+    let raw = std.sys.Fs.read("bench/data/bodyparts3d/heart.f32")?
     let points = [math.Vec3.new(load(raw, i * 12), load(raw, i * 12 + 4), load(raw, i * 12 + 8)) for i in 0..raw.len() / 12]
-    let list = std.sys.Fs.read("bench/data/mask.u32")?
+    let list = std.sys.Fs.read("bench/data/bodyparts3d/heart.u32")?
     let indices = [std.bytes.load_u32_le(list, i * 4) for i in 0..list.len() / 4]
     let small = blood_meshoptimizer.simplify(points, indices, 200000)?
     let ordered = blood_meshoptimizer.optimize_vertex_cache(points.len(), small.indices)?
     let remap = blood_meshoptimizer.optimize_vertex_fetch(points.len(), ordered)?
-    let kept = [math.Vec3.new(p.dot(LEFT), p.dot(TOP), p.dot(FRONT)) for p in remap.vertices(points)]
+    // In the data z is up and y goes to the back.
+    let kept = [math.Vec3.new(p.x, p.z, 0.0 - p.y) for p in remap.vertices(points)]
     let low = kept[0]
     let high = kept[0]
     for p in kept {
@@ -44,7 +39,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, blood_meshoptimize
     }
     let bytes = std.bytes.Bytes.into_vec(out)
     std.sys.Stdio.write_out("${ordered.len() / 3} triangles, ${kept.len()} vertices, ${bytes.len()} bytes, error ${small.error}, size ${size.x} ${size.y} ${size.z}\n")?
-    std.sys.Fs.write("site/data/mask.bin", bytes)?
+    std.sys.Fs.write("site/data/heart.bin", bytes)?
 }
 
 priv fn load(raw: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(raw, at)) }

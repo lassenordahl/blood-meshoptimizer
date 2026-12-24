@@ -8,7 +8,7 @@ const percent = (millionths) => `${(millionths / 1e4).toFixed(2)}%`;
 const fill = (name, text) => (document.querySelector(`[data-is="${name}"]`).textContent = text);
 
 const shows = {
-  mask({ ms, counts }) {
+  heart({ ms, counts }) {
     fill("triangles", count(counts[2]));
     fill("error", percent(counts[3]));
     fill("ms", `${Math.round(ms)} ms`);
@@ -63,7 +63,7 @@ document.addEventListener("visibilitychange", () => canvases.forEach((canvas) =>
 calm.addEventListener("change", () => canvases.forEach((canvas) => send(canvas, { still: calm.matches })));
 
 // From every triangle on the left to 500 on the right. Each step removes the same share of them.
-const slider = document.querySelector("input"), ALL = 199998, FEWEST = 500;
+const slider = document.querySelector("input"), ALL = 199994, FEWEST = 500;
 const want = () => {
   const triangles = Math.round(ALL * (FEWEST / ALL) ** (slider.value / slider.max));
   slider.setAttribute("aria-valuetext", `${count(triangles)} triangles`);

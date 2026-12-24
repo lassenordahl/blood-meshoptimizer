@@ -1,5 +1,5 @@
 // Runs site/viewer, which is written in Blood, and copies its pictures onto the canvases. A scene
-// in there has functions that start with its kind: `mask_paint` paints the mask.
+// in there has functions that start with its kind: `heart_paint` paints the heart.
 const FRAME = 1000 / 30;
 const get = async (name) => {
   const answer = await fetch(new URL(name, import.meta.url));
@@ -9,7 +9,7 @@ const get = async (name) => {
 const loading = get("viewer.wasm")
   .then((bytes) => WebAssembly.instantiate(bytes, {}))
   .then(({ instance }) => (instance.exports.__wasm_call_ctors?.(), instance.exports));
-let scan;
+let mesh;
 
 const scenes = [];
 onmessage = async ({ data }) => {
@@ -28,7 +28,7 @@ onmessage = async ({ data }) => {
   // Nothing is made before it is on screen.
   if (scene.visible && !scene.starting) scene.starting = start(scene).catch((error) => {
     // Tries again the next time it comes into view.
-    scene.starting = scan = undefined;
+    scene.starting = mesh = undefined;
     console.error(error);
   });
 };
@@ -37,7 +37,7 @@ const call = (blood, scene, name, ...rest) => blood[`${scene.kind}_${name}`]?.(s
 
 async function start(scene) {
   const blood = await loading;
-  const file = new Uint8Array(await (scan ??= get("mask.bin")));
+  const file = new Uint8Array(await (mesh ??= get("heart.bin")));
   const at = blood.blood_alloc(file.length, 16) >>> 0;
   new Uint8Array(blood.memory.buffer).set(file, at);
   scene.view = blood[`${scene.kind}_new`](at, file.length);

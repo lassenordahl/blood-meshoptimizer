@@ -1,4 +1,4 @@
-/// Levels of detail: the mask five times, each with half the triangles of the one before.
+/// Levels of detail: the heart five times, each with half the triangles of the one before.
 namespace viewer
 
 pub struct Levels {

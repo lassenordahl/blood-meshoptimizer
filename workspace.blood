@@ -1,1 +1,1 @@
-Workspace { members: [".", "bench/blood", "examples/hills", "examples/shapes", "examples/pipeline", "site/data/pack", "site/viewer", "site/build"] }
+Workspace { toolchain: "0.0.22", members: [".", "bench/blood", "examples/hills", "examples/shapes", "examples/pipeline", "site/data/pack", "site/viewer", "site/build"] }

@@ -1,7 +1,7 @@
-/// The mask at the top of the front page, simplified again whenever the slider moves.
+/// The heart at the top of the front page, simplified again whenever the slider moves.
 namespace viewer
 
-pub struct Mask {
+pub struct Heart {
     priv full: Mesh
     priv small: Vec<u32> = []
     priv error: f32 = 0.0
@@ -16,13 +16,13 @@ pub struct Mask {
 // The face looks this way when it looks at the camera, a little from the side.
 priv const FRONT: f32 = 0.0 - 0.5
 
-/// Reads the mask. Returns 0 if that fails.
-@export("mask_new")
-pub fn start(data: [u8]) -> u64 { std.hot.box_new<Mask>(Mask { full: Mesh.unpack(data) }) }
+/// Reads the heart. Returns 0 if that fails.
+@export("heart_new")
+pub fn start(data: [u8]) -> u64 { std.hot.box_new<Heart>(Heart { full: Mesh.unpack(data) }) }
 
-@export("mask_resize")
-pub fn mask_resize(view: u64, width: u32, height: u32, cell: u32) {
-    std.hot.with_box_mut<Mask, ()>(view) { mut s =>
+@export("heart_resize")
+pub fn heart_resize(view: u64, width: u32, height: u32, cell: u32) {
+    std.hot.with_box_mut<Heart, ()>(view) { mut s =>
         s.picture.resize(width.to_u64(), height.to_u64(), cell.to_u64())
         s.picture.edge = 0.12
         let (wide, tall) = (s.picture.wide.to_f32(), s.picture.tall.to_f32())
@@ -34,22 +34,22 @@ pub fn mask_resize(view: u64, width: u32, height: u32, cell: u32) {
     }
 }
 
-/// Turns the mask, in radians.
-@export("mask_orbit")
-pub fn mask_orbit(view: u64, turn: f32, tilt: f32) {
-    std.hot.with_box_mut<Mask, ()>(view) { mut s => s.camera.orbit(turn, tilt) }
+/// Turns the heart, in radians.
+@export("heart_orbit")
+pub fn heart_orbit(view: u64, turn: f32, tilt: f32) {
+    std.hot.with_box_mut<Heart, ()>(view) { mut s => s.camera.orbit(turn, tilt) }
 }
 
-/// How many triangles to keep, from the next `mask_cut` on.
-@export("mask_want")
-pub fn mask_want(view: u64, triangles: u32) {
-    std.hot.with_box_mut<Mask, ()>(view) { mut s => s.want = triangles.to_u64() }
+/// How many triangles to keep, from the next `heart_cut` on.
+@export("heart_want")
+pub fn heart_want(view: u64, triangles: u32) {
+    std.hot.with_box_mut<Heart, ()>(view) { mut s => s.want = triangles.to_u64() }
 }
 
-/// Simplifies the full mask.
-@export("mask_cut")
-pub fn mask_cut(view: u64) {
-    std.hot.with_box_mut<Mask, ()>(view) { mut s =>
+/// Simplifies the full heart.
+@export("heart_cut")
+pub fn heart_cut(view: u64) {
+    std.hot.with_box_mut<Heart, ()>(view) { mut s =>
         let done: Option<()> = try {
             s.small = s.simplifier.simplify(s.full.points, s.full.indices, s.want)?.to_vec()
             s.error = s.simplifier.error()
@@ -58,19 +58,19 @@ pub fn mask_cut(view: u64) {
     }
 }
 
-/// 2 is the number of triangles, and 3 the error in millionths of the mask's height.
-@export("mask_count")
-pub fn mask_count(view: u64, what: u32) -> u32 {
-    std.hot.with_box_mut<Mask, u32>(view) { mut s => if what == 3 { (s.error * 1000000.0).to_u32() } else { (s.small.len() / 3).to_u32() } }
+/// 2 is the number of triangles, and 3 the error in millionths of the heart's height.
+@export("heart_count")
+pub fn heart_count(view: u64, what: u32) -> u32 {
+    std.hot.with_box_mut<Heart, u32>(view) { mut s => if what == 3 { (s.error * 1000000.0).to_u32() } else { (s.small.len() / 3).to_u32() } }
 }
 
-@export("mask_paint")
-pub fn mask_paint(view: u64, mut out: [u8]) {
-    let s = std.hot.box_take<Mask>(view)
+@export("heart_paint")
+pub fn heart_paint(view: u64, mut out: [u8]) {
+    let s = std.hot.box_take<Heart>(view)
     s.picture.clear()
     s.camera.project(s.full.points, mut s.corners)
     fill_mesh(mut s.picture, s.camera, s.corners, s.small) { _ => 1.0 }
     s.picture.develop(mut out)
     draw_edges(s.picture, s.corners, s.small, 0.6, mut out)
-    std.hot.box_put<Mask>(view, move s)
+    std.hot.box_put<Heart>(view, move s)
 }

@@ -1,4 +1,4 @@
-/// Makes `site/data/mask.bin`, the mesh on the front page, from the full scan in `bench/data`.
+/// Makes `site/data/heart.bin`, the mesh on the front page, from what `site/data/heart.py` wrote.
 Package {
     name: "pack"
     src: "."

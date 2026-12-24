@@ -14,23 +14,23 @@ const style = `<style>${font(400, "Regular")}${font(700, "Bold")}
   * { margin: 0; } body { background: #000; color: #fff; font: 26px/1.4 OpenMono; }
   canvas { position: absolute; bottom: 0; image-rendering: pixelated; } svg { display: block; }</style>`;
 
-// Paints the mask with 3,000 triangles, as on the front page.
-async function paint(page, width, height, triangles = 3000) {
+// Paints the heart with 14,000 triangles, as on the front page.
+async function paint(page, width, height, triangles = 14000) {
   await page.evaluate(async ({ wasm, file, width, height, triangles }) => {
     const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
     const blood = (await WebAssembly.instantiate(bytes(wasm), {})).instance.exports;
     blood.__wasm_call_ctors?.();
-    const scan = bytes(file), at = blood.blood_alloc(scan.length, 16) >>> 0;
-    new Uint8Array(blood.memory.buffer).set(scan, at);
-    const view = blood.mask_new(at, scan.length);
-    blood.mask_want(view, triangles);
-    blood.mask_cut(view);
-    blood.mask_resize(view, width, height, 2);
+    const mesh = bytes(file), at = blood.blood_alloc(mesh.length, 16) >>> 0;
+    new Uint8Array(blood.memory.buffer).set(mesh, at);
+    const view = blood.heart_new(at, mesh.length);
+    blood.heart_want(view, triangles);
+    blood.heart_cut(view);
+    blood.heart_resize(view, width, height, 2);
     const size = width * height * 4, out = blood.blood_alloc(size, 16) >>> 0;
-    blood.mask_paint(view, out, size);
+    blood.heart_paint(view, out, size);
     const canvas = Object.assign(document.querySelector("canvas"), { width, height });
     canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(blood.memory.buffer.slice(out, out + size)), width, height), 0, 0);
-  }, { wasm: base64(`dist/${version}/viewer.wasm`), file: base64("data/mask.bin"), width, height, triangles });
+  }, { wasm: base64(`dist/${version}/viewer.wasm`), file: base64("data/heart.bin"), width, height, triangles });
 }
 
 const browser = await chromium.launch();

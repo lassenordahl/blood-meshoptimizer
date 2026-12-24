@@ -3,13 +3,16 @@ on:
   push: { branches: [main] }
   pull_request:
   workflow_dispatch:
+  # Only the install job, to notice when a new version of Blood breaks the package.
+  schedule: [{ cron: "23 14 * * 1" }]
 permissions: { contents: read }
 concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env: { BLOOD_VERSION: 0.0.19, BLOOD_CC: /usr/bin/clang-19, BLOOD_WASM_LD: /usr/bin/wasm-ld-19 }
+    env: { BLOOD_VERSION: 0.0.22, BLOOD_CC: /usr/bin/clang-19, BLOOD_WASM_LD: /usr/bin/wasm-ld-19 }
     steps:
       - uses: actions/checkout@v7
       - name: Install Blood
@@ -28,9 +31,30 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with: { path: site/dist }
+  # Installs this commit in an empty project with the newest Blood, as package directories do.
+  install:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { path: repo }
+      - name: Install the newest Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o /tmp/install.sh
+          sh /tmp/install.sh --version latest
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood --version && blood new hills
+      - name: Add the package and check the README's example against it
+        working-directory: hills
+        run: |
+          blood pkg add "github:$GITHUB_REPOSITORY@$GITHUB_SHA" --name=blood_meshoptimizer
+          blood pkg add math
+          cp ../repo/examples/hills/main.blood main.blood
+          blood check
   publish:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     permissions: { pages: write, id-token: write }
     environment: { name: github-pages, url: "${{ steps.pages.outputs.page_url }}" }

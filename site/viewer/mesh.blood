@@ -1,4 +1,4 @@
-/// Reading the packed mask, and drawing a mesh into a picture.
+/// Reading the packed heart, and drawing a mesh into a picture.
 namespace viewer
 
 pub struct Mesh { points: Vec<math.Vec3>, indices: Vec<u32> }
@@ -35,7 +35,7 @@ pub fn Mesh.unpack(data: [u8]) -> Mesh {
     Mesh { points, indices }
 }
 
-/// The mesh with fewer triangles, for scenes that start from less than the whole scan.
+/// The mesh with fewer triangles, for scenes that start from less than the whole heart.
 pub fn reduced(mesh: Mesh, triangles: u64) -> Vec<u32> {
     let small: Option<blood_meshoptimizer.Simplified> = try { blood_meshoptimizer.simplify(mesh.points, mesh.indices, triangles)? }
     if small is .Some(done) { done.indices.clone() } else { [] }
