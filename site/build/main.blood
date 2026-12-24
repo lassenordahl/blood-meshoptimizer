@@ -54,7 +54,7 @@ priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malfo
     write("site/dist/docs/index.html", fill(page, Page {
         name: "blood-meshoptimizer docs"
         title: "blood-meshoptimizer docs: mesh simplification in Blood"
-        about: "Install guide, examples and API reference for blood-meshoptimizer, a Blood port of meshoptimizer: simplify meshes, make LODs, weld vertices and optimize for the GPU."
+        about: "Install guide, examples and API reference for blood-meshoptimizer: simplify meshes, make LODs, weld vertices and optimize for the GPU in Blood."
         path: "docs/"
         root: "../"
         body
