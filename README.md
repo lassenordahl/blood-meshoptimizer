@@ -118,7 +118,8 @@ i9-11900K under Linux.
 | Overdraw order, 999,698 triangles | 17 | **12** | 13 | 14 | – |
 | Vertex fetch order, 999,698 triangles | 5.9 | **3.5** | 4.1 | 3.9 | – |
 
-The first mesh is a [3D scan](#credits), and the one with normals is a smaller version of it. The others are generated. All libraries return the same triangles.
+The first mesh is a [3D scan](#credits), and the one with normals is a smaller version of it. The
+others are generated. All libraries return the same triangles.
 
 - For the first row, most of the difference is from sorting the vertices of the scan before
   simplifying. The other libraries work in the order of the file.

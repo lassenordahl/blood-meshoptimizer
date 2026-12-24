@@ -13,7 +13,7 @@ pub struct Heart {
     priv picture: Picture = Picture {}
 }
 
-// The face looks this way when it looks at the camera, a little from the side.
+// Turned a little, so that the arteries at the front face the camera.
 priv const FRONT: f32 = 0.0 - 0.5
 
 /// Reads the heart. Returns 0 if that fails.
