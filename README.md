@@ -1,5 +1,7 @@
 # blood-meshoptimizer
 
+[![BloodPkg](https://bloodpkg.org/badge/lassenordahl/blood-meshoptimizer.svg)](https://bloodpkg.org/pkg/lassenordahl/blood-meshoptimizer/)
+
 [![A human heart with its arteries and veins in red, with its triangles outlined.](site/preview/card.png)](https://lassenordahl.github.io/blood-meshoptimizer/)
 
 A [Blood](https://blood-lang.org) port of [meshoptimizer](https://github.com/zeux/meshoptimizer),
