@@ -24,7 +24,7 @@ To decode meshes compressed with meshoptimizer, such as glTF files with `EXT_mes
 ## Install
 
 ```sh
-blood pkg add github:lassenordahl/blood-meshoptimizer@17a0200b8d6adb71a014f9122599f3605e8d74d7 --name=blood_meshoptimizer
+blood pkg add github:lassenordahl/blood-meshoptimizer@v0.1.1 --name=blood_meshoptimizer
 blood pkg add math
 ```
 
