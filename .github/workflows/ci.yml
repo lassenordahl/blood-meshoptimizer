@@ -25,7 +25,7 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
-      - run: blood test src/random_tests.blood --seeds 40
+      - run: bench/seeds.sh 40
       - run: blood run hills.main
       - run: ./site/build.sh
       - uses: actions/upload-pages-artifact@v5
