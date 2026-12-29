@@ -173,7 +173,7 @@ simplification, vertex cache, overdraw, vertex fetch, vertex merging and analysi
 
 ## Versions
 
-Tested with Blood 0.0.19 and 0.0.22. 0.1.x releases have no breaking changes. See the
+Tested with Blood 0.0.19, 0.0.22 and 0.0.26. 0.1.x releases have no breaking changes. See the
 [changelog](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/CHANGELOG.md).
 
 ## License

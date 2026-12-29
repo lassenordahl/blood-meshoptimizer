@@ -12,7 +12,7 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env: { BLOOD_VERSION: 0.0.22, BLOOD_CC: /usr/bin/clang-19, BLOOD_WASM_LD: /usr/bin/wasm-ld-19 }
+    env: { BLOOD_VERSION: 0.0.26, BLOOD_CC: /usr/bin/clang-19, BLOOD_WASM_LD: /usr/bin/wasm-ld-19 }
     steps:
       - uses: actions/checkout@v7
       - name: Install Blood
