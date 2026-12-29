@@ -340,3 +340,60 @@ test "each group of triangles faces the way its triangles do together" (seed: u6
         assert (scores[g] - from.dot(normal.normalize_or_zero())).abs() < 0.001
     }
 }
+
+// A triangle as one number. The test meshes have few vertices.
+priv fn key(a: u32, b: u32, c: u32) -> u64 { (a.to_u64() * 1000000 + b.to_u64()) * 1000000 + c.to_u64() }
+
+test "meshlets hold every triangle once, within their limits" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let m = rough(mut t)
+    let o = MeshletOptions { max_vertices: 3 + t.pick(40), max_triangles: 1 + t.pick(60), cone_weight: whole(t.pick(3)) / 2.0, split_factor: whole(t.pick(3)) }
+    let split = build_meshlets(m.points, m.indices, o)?
+    let want = [key(m.indices[i * 3], m.indices[i * 3 + 1], m.indices[i * 3 + 2]) for i in 0..m.indices.len() / 3]
+    want.sort()
+    for round in 0..2 {
+        if round == 1 { split.optimize() }
+        let got: Vec<[u32; 3]> = []
+        for i in 0..split.list.len() {
+            let vertices = split.vertices_of(i)
+            let triangles = split.triangles_of(i)
+            assert vertices.len() <= o.max_vertices && triangles.len() <= o.max_triangles * 3 && triangles.len() > 0
+            for k in 0..triangles.len() / 3 {
+                got.push([vertices[triangles[k * 3].to_u64()], vertices[triangles[k * 3 + 1].to_u64()], vertices[triangles[k * 3 + 2].to_u64()]])
+            }
+            let b = split.bounds(i, m.points)
+            if b.radius == 0.0 { continue }
+            for v in vertices { assert length3(sub3(m.points[v.to_u64()], b.center)) <= b.radius * 1.00001 }
+            // From a camera that the cone rules out, no triangle shows its front.
+            let camera = math.Vec3.new(whole(t.pick(40)) - 15.0, whole(t.pick(40)) - 15.0, whole(t.pick(40)) - 20.0)
+            let to = sub3(b.center, camera)
+            if dot3(to, b.cone_axis) < b.cone_cutoff * length3(to) + b.radius { continue }
+            for k in 0..triangles.len() / 3 {
+                let c = got[got.len() - 1 - k]
+                let a = m.points[c[0].to_u64()]
+                let n = cross3(sub3(m.points[c[1].to_u64()], a), sub3(m.points[c[2].to_u64()], a))
+                assert dot3(n, sub3(a, camera)) >= -0.001
+            }
+        }
+        let keys = [key(c[0], c[1], c[2]) for c in got]
+        keys.sort()
+        assert keys == want
+    }
+}
+
+test "meshlet limits are checked" {
+    let m = [math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y]
+    let one: Vec<u32> = [0, 1, 2]
+    for o in [MeshletOptions { max_vertices: 2 }, MeshletOptions { max_vertices: 257 }, MeshletOptions { max_triangles: 0 }, MeshletOptions { max_triangles: 513 }, MeshletOptions { min_triangles: 127 }, MeshletOptions { min_triangles: 0 }, MeshletOptions { cone_weight: 1.5 }, MeshletOptions { split_factor: std.f32.NAN }] {
+        assert (try build_meshlets(m, one, o)).err() == .Some(Error.BadOption)
+    }
+    assert (try build_meshlets([math.Vec3.ZERO, math.Vec3.X, math.Vec3.splat(std.f32.NAN)], one)).err() == .Some(Error.NotFinite { at: 2 })
+    assert (try build_meshlets(m, [0u32, 1, 3])).err() == .Some(Error.IndexOutOfRange { at: 2 })
+    assert build_meshlets(m, [])?.list.is_empty()
+}
+
+test "no triangle is lost when distances overflow" {
+    let points = [math.Vec3.new((i % 7).to_f32() * 1e30, (i / 7).to_f32() * 1e30, (i % 3).to_f32() * 1e30) for i in 0u64..60]
+    let indices = [i.to_u32() for i in 0..60]
+    assert build_meshlets(points, indices, MeshletOptions { max_vertices: 9 })?.triangles.len() == 60
+}

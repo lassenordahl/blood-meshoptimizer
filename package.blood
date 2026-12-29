@@ -2,7 +2,7 @@
 /// for faster rendering. For games, 3D scans, terrain and glTF models.
 Package {
     name: "blood_meshoptimizer"
-    version: "0.1.0"
+    version: "0.1.1"
     src: "src"
     deps: [Dep { name: "math", source: .Blood }]
     caps: []

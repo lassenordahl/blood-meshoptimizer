@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1
+
+Adds meshlets. Nothing that was in 0.1.0 changed. Tested with Blood 0.0.22 and 0.0.26.
+
+- `build_meshlets`, with `MeshletOptions`: the same meshlets as `meshopt_buildMeshlets` and
+  `meshopt_buildMeshletsFlex`
+- `Meshlets.optimize` and `Meshlets.bounds`: the same as `meshopt_optimizeMeshlet` and
+  `meshopt_computeMeshletBounds`
+- The repository is built with Blood 0.0.26, pinned in `workspace.blood`. Projects that use the
+  package choose their own version.
+
 ## 0.1.0
 
 First release: a port of [meshoptimizer](https://github.com/zeux/meshoptimizer) 1.3. Tested with Blood 0.0.19.

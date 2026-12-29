@@ -71,3 +71,25 @@ test "reordering gives the same order as meshoptimizer in C++" {
     assert checksum(hidden) == 2105004806
     assert checksum(blood_meshoptimizer.optimize_vertex_fetch(m.points.len(), hidden)?.table) == 78112695
 }
+
+test "meshlets are the same as those of meshoptimizer in C++" {
+    let m = bumpy()
+    for (max_vertices, max_triangles, split_factor, count, vertices, triangles, order, corners, shapes) in [
+        (52u64, 126u64, 2.0f32, 17u64, 126142012u32, 151664763u32, 126140227u32, 150304136u32, 82605888u32)
+        (24u64, 16u64, 1.0f32, 75u64, 239008241u32, 40953749u32, 239008392u32, 40369836u32, 1111681542u32)
+    ] {
+        let split = blood_meshoptimizer.build_meshlets(m.points, m.indices, blood_meshoptimizer.MeshletOptions { max_vertices, max_triangles, split_factor, cone_weight: 1.0 })?
+        assert split.list.len() == count
+        assert checksum(split.vertices) == vertices
+        assert checksum([x.to_u32() for x in split.triangles]) == triangles
+        split.optimize()
+        assert checksum(split.vertices) == order
+        assert checksum([x.to_u32() for x in split.triangles]) == corners
+        let numbers: Vec<u32> = []
+        for i in 0..split.list.len() {
+            let b = split.bounds(i, m.points)
+            for x in [b.center.x, b.center.y, b.center.z, b.radius, b.cone_apex.x, b.cone_apex.y, b.cone_apex.z, b.cone_axis.x, b.cone_axis.y, b.cone_axis.z, b.cone_cutoff] { numbers.push(x.to_bits()) }
+        }
+        assert checksum(numbers) == shapes
+    }
+}

@@ -25,6 +25,8 @@ for (let a = 0, b = 0; b < theirs.length; cases++) {
   compare("weld by position", true);
   compare("positions welded");
   compare("analysis", true);
+  for (const what of ["meshlets", "meshlets, optimized"]) for (const part of ["sizes", "vertices", "triangles"]) compare(`${what}: ${part}`, true);
+  compare("meshlet bounds", true);
 }
 console.log(`${cases} cases, ${triangles} triangles after simplifying. Different:`, Object.keys(different).length ? different : "none");
 if (Object.keys(different).length || ours.length !== theirs.length) process.exitCode = 1;

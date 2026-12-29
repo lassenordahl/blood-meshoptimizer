@@ -11,10 +11,13 @@ Included in 0.1:
 - Simplification, with normals, colors and texture coordinates taken into account
 - Levels of detail (LOD)
 - Vertex cache, overdraw and vertex fetch optimization
+- Meshlets, with bounds for culling
 - Merging of duplicate vertices
 - Vertex cache and vertex fetch analysis
 
-Meshlets, triangle strips, compression and some other parts are [not included](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/PLAN.md).
+Triangle strips, compression and some other parts are [not included](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/PLAN.md).
+To decode meshes compressed with meshoptimizer, such as glTF files with `EXT_meshopt_compression`, use
+[blood-meshopt](https://github.com/TON14/blood-meshopt).
 
 [Demo](https://lassenordahl.github.io/blood-meshoptimizer/) · [API reference](https://lassenordahl.github.io/blood-meshoptimizer/docs/)
 
@@ -70,6 +73,8 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, blood_meshoptimize
 | Order triangles for the vertex cache | `optimize_vertex_cache(points.len(), indices)?` |
 | Order triangles for less overdraw | `optimize_overdraw(points, indices)?` |
 | Order vertices, and drop unused ones | `optimize_vertex_fetch(points.len(), indices)?` |
+| Split a mesh into meshlets, for mesh shaders and cluster culling | `build_meshlets(points, indices)?`, then `meshlets.optimize()` |
+| Get the sphere and normal cone of a meshlet | `meshlets.bounds(i, points)` |
 | Measure the order of a mesh | `analyze_vertex_cache(points.len(), indices)?`, `analyze_vertex_fetch(points.len(), indices, size)?` |
 
 [`examples/pipeline`](https://github.com/lassenordahl/blood-meshoptimizer/blob/main/examples/pipeline/pipeline.blood)

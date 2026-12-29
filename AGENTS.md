@@ -14,6 +14,7 @@ The name is always lowercase: blood-meshoptimizer. In code, and as a package, it
 | `src/parts.blood` | Separate parts of a mesh, for `Options.prune` |
 | `src/arrange.blood` | Sorting a scattered mesh inside the simplifier, and restoring its order |
 | `src/order.blood` | `optimize_vertex_cache` and `optimize_overdraw` |
+| `src/meshlets.blood` | `build_meshlets`, `Meshlets` and their bounds |
 | `src/remap.blood` | `weld`, `weld_with`, `optimize_vertex_fetch` and `Remap` |
 | `src/analyze.blood` | `analyze_vertex_cache` and `analyze_vertex_fetch` |
 | `src/answers_tests.blood` | Hand-worked answers |

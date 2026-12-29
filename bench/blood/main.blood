@@ -71,6 +71,14 @@ priv fn time(names: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, bl
         }?
         let _ = kept.black_box()
     }
+    if names.contains("meshlets") {
+        report<blood_meshoptimizer.Error>("meshlets", 9) { =>
+            let split = blood_meshoptimizer.build_meshlets(t.points, t.indices)?
+            let out: Vec<u32> = Vec.with_capacity(t.indices.len())
+            for one in split.list { for k in 0..one.triangle_count.to_u64() * 3 { out.push(split.vertices[one.vertex_offset.to_u64() + split.triangles[one.triangle_offset.to_u64() + k].to_u64()]) } }
+            out
+        }?
+    }
     if names.contains("weld") {
         let soup = [t.points[i.to_u64()] for i in t.indices]
         report<blood_meshoptimizer.Error>("weld", 9) { => blood_meshoptimizer.weld(soup, [])?.table.clone() }?
@@ -133,12 +141,32 @@ priv fn same() needs { std.sys.Host } fails { std.sys.IoError, blood_meshoptimiz
         let c = blood_meshoptimizer.analyze_vertex_cache(vertices, last, 16, 64, 128)?
         let f = blood_meshoptimizer.analyze_vertex_fetch(vertices, last, width * 4)?
         put(mut out, [c.transformed.to_u32(), c.batches.to_u32(), c.per_triangle.to_bits(), c.per_vertex.to_bits(), f.bytes.to_u32(), f.overfetch.to_bits()])
+        // Meshlets, with limits that differ from case to case.
+        let m = blood_meshoptimizer.MeshletOptions {
+            max_vertices: 3 + (vertices * 7 + triangles) % 62, max_triangles: 1 + (count / 3 + triangles * 5) % 126
+            cone_weight: (vertices % 3).to_f32() * 0.5, split_factor: (triangles % 3).to_f32()
+        }
+        let split = blood_meshoptimizer.build_meshlets(points, indices, m)?
+        for round in 0..2 {
+            if round == 1 { split.optimize() }
+            let sizes: Vec<u32> = []
+            for one in split.list { for x in [one.vertex_offset, one.triangle_offset, one.vertex_count, one.triangle_count] { sizes.push(x) } }
+            put(mut out, sizes)
+            put(mut out, split.vertices)
+            put(mut out, [x.to_u32() for x in split.triangles])
+        }
+        let shapes: Vec<u32> = []
+        for k in 0..split.list.len() {
+            let b = split.bounds(k, points)
+            for x in [b.center.x, b.center.y, b.center.z, b.radius, b.cone_apex.x, b.cone_apex.y, b.cone_apex.z, b.cone_axis.x, b.cone_axis.y, b.cone_axis.z, b.cone_cutoff] { shapes.push(x.to_bits()) }
+        }
+        put(mut out, shapes)
     }
     std.sys.Fs.write("bench/data/cases.blood.out", std.bytes.Bytes.into_vec(out))?
 }
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, blood_meshoptimizer.Error } {
     let names = std.os.args()
-    if names.is_empty() { names = ["mask", "terrain", "terrain-1", "textured", "small", "mask-cache", "cache", "overdraw", "fetch", "weld"] }
+    if names.is_empty() { names = ["mask", "terrain", "terrain-1", "textured", "small", "mask-cache", "cache", "overdraw", "fetch", "weld", "meshlets"] }
     if names[0] == "same" { same()? } else { time(names)? }
 }

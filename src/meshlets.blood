@@ -1,0 +1,632 @@
+/// Splitting a mesh into meshlets, for mesh shaders and cluster culling. Ported from meshoptimizer 1.3.
+namespace blood_meshoptimizer
+
+/// Limits for `build_meshlets`. The defaults suit most GPUs.
+///
+/// ```blood
+/// let options = blood_meshoptimizer.MeshletOptions { max_triangles: 96, cone_weight: 0.25 }
+/// let split = blood_meshoptimizer.build_meshlets(points, indices, options)?
+/// ```
+@derive(Copy)
+pub struct MeshletOptions {
+    /// From 3 to 256.
+    pub max_vertices: u64 = 64
+    /// From 1 to 512.
+    pub max_triangles: u64 = 126
+    /// From 0 to 1. Above 0, triangles in a meshlet face more nearly the same way, so that more meshlets can be skipped
+    /// because they face away. The meshlets can be less compact.
+    pub cone_weight: f32 = 0.0
+    /// Above 0, a meshlet with at least `min_triangles` ends early instead of continuing in a separate part of the mesh
+    /// that is farther away than this many times the expected radius of a meshlet. 2 is a good start.
+    pub split_factor: f32 = 0.0
+    /// Used with `split_factor`. From 1 to `max_triangles`.
+    pub min_triangles: u64 = 1
+}
+
+/// One meshlet: a part of the lists in `Meshlets`.
+@derive(Copy, Eq)
+pub struct Meshlet {
+    /// Its first vertex in `Meshlets.vertices`.
+    pub vertex_offset: u32
+    /// Its first corner in `Meshlets.triangles`. Always a multiple of 3.
+    pub triangle_offset: u32
+    pub vertex_count: u32
+    /// Each triangle has three corners in `Meshlets.triangles`.
+    pub triangle_count: u32
+}
+
+/// The result of `build_meshlets`, in the layout that mesh shaders use.
+pub struct Meshlets {
+    pub list: Vec<Meshlet>
+    /// Indices into the original vertices.
+    pub vertices: Vec<u32>
+    /// Three per triangle. Each is the place of a vertex in its meshlet, so add `vertex_offset` for its place in
+    /// `vertices`.
+    pub triangles: Vec<u8>
+}
+
+/// A sphere around a meshlet, and a cone around the directions its triangles face.
+///
+/// All triangles face away from the camera, and the meshlet can be skipped, if
+/// `dot(center - camera, cone_axis) >= cone_cutoff * length(center - camera) + radius`.
+@derive(Copy)
+pub struct Bounds {
+    pub center: math.Vec3
+    pub radius: f32
+    /// For a slightly more exact test: `dot(normalize(cone_apex - camera), cone_axis) >= cone_cutoff`.
+    pub cone_apex: math.Vec3
+    /// Zero if the triangles face too many ways for the cone to be of use. `cone_cutoff` is 1 then.
+    pub cone_axis: math.Vec3
+    pub cone_cutoff: f32
+}
+
+/// Splits a mesh into meshlets: small groups of triangles, each with its own short list of vertices. The same as
+/// `meshopt_buildMeshletsFlex` in meshoptimizer.
+///
+/// ```blood
+/// let split = blood_meshoptimizer.build_meshlets(points, indices)?
+/// for i in 0..split.list.len() {
+///     let bounds = split.bounds(i, points)
+///     send(split.vertices_of(i), split.triangles_of(i), bounds)
+/// }
+/// ```
+///
+/// Every triangle ends up in exactly one meshlet, with its corners in the same order. Fails if a point is NaN or
+/// infinite.
+pub fn build_meshlets(points: [math.Vec3], indices: [u32], options: MeshletOptions = MeshletOptions {}) -> Meshlets fails { Error } {
+    inspect(points.len(), indices)?
+    let o = options
+    if o.max_vertices < 3 || o.max_vertices > 256 || o.max_triangles < 1 || o.max_triangles > 512 { fail .BadOption }
+    if o.min_triangles < 1 || o.min_triangles > o.max_triangles { fail .BadOption }
+    if !(o.cone_weight >= 0.0 && o.cone_weight <= 1.0) || !(o.split_factor >= 0.0) { fail .BadOption }
+    for i in 0..points.len() { if !points[i].is_finite() { fail .NotFinite { at: i } } }
+    cluster(points, indices, o)
+}
+
+/// The sphere and the cone of the meshlet at `at`, for skipping it when it is out of view or faces away. `points` are
+/// those given to `build_meshlets`. All zero if none of its triangles has an area.
+pub fn Meshlets.bounds(m: Meshlets, at: u64, points: [math.Vec3]) -> Bounds {
+    bounds_of(m.vertices_of(at), m.triangles_of(at), points)
+}
+
+/// Reorders the triangles and vertices inside every meshlet, for faster rendering on mesh shading hardware. The
+/// meshlets keep the same triangles.
+///
+/// ```blood
+/// let split = blood_meshoptimizer.build_meshlets(points, indices)?
+/// split.optimize()
+/// ```
+pub fn Meshlets.optimize(mut m: Meshlets) {
+    for one in m.list {
+        let vertices = m.vertices.slice_mut(one.vertex_offset.to_u64(), one.vertex_offset.to_u64() + one.vertex_count.to_u64())
+        let triangles = m.triangles.slice_mut(one.triangle_offset.to_u64(), one.triangle_offset.to_u64() + one.triangle_count.to_u64() * 3)
+        reorder(mut vertices, mut triangles)
+    }
+}
+
+/// The vertices of the meshlet at `at`: indices into the original vertices.
+pub fn Meshlets.vertices_of(m: Meshlets, at: u64) -> [u32] {
+    let one = m.list[at]
+    m.vertices.view_of()[one.vertex_offset.to_u64()..one.vertex_offset.to_u64() + one.vertex_count.to_u64()]
+}
+
+/// The triangles of the meshlet at `at`: three places in `vertices_of(at)` each.
+pub fn Meshlets.triangles_of(m: Meshlets, at: u64) -> [u8] {
+    let one = m.list[at]
+    m.triangles.view_of()[one.triangle_offset.to_u64()..one.triangle_offset.to_u64() + one.triangle_count.to_u64() * 3]
+}
+
+// Seeds are triangles to go on with when a meshlet is full. Only so many are kept, and a few come with each meshlet.
+priv const MOST_SEEDS: u64 = 256
+priv const NEW_SEEDS: u64 = 4
+priv const LEAF_SIZE: u64 = 8
+// Bounds the recursion on malformed meshes.
+priv const DEEPEST: u32 = 50
+priv const ABSENT: i16 = -1
+
+// The middle of a triangle and the direction it faces, or the sums of those of a meshlet.
+@derive(Copy)
+priv struct Cone { priv p: math.Vec3 = math.Vec3.ZERO, priv n: math.Vec3 = math.Vec3.ZERO }
+
+// A kd-tree. A leaf has axis 3, and `skip` points in as many nodes, itself included. A branch is followed by its left
+// side, and its right side starts `skip` nodes later. `skip` is 0 once every triangle below has been taken.
+@derive(Copy)
+priv struct KdNode { priv split: f32 = 0.0, priv index: u32 = 0, priv axis: u8 = 3, priv skip: u32 = 0 }
+
+// What `split` keeps up to date as it takes triangles.
+priv struct Work {
+    priv cones: Vec<Cone>
+    // The triangles around each vertex: `live` of them from `starts` in `around`. A taken triangle is removed.
+    priv starts: Vec<u32>
+    priv live: Vec<u32>
+    priv around: Vec<u32>
+    priv taken: Vec<bool>
+    // The place of each vertex in the current meshlet.
+    priv used: Vec<i16>
+    priv corner: math.Vec3
+    // Expected for a meshlet, if it is a square patch.
+    priv radius: f32
+}
+
+@overflow(wrap)
+priv fn cluster(points: [math.Vec3], indices: [u32], o: MeshletOptions) -> Meshlets {
+    let count = indices.len() / 3
+    let out = Meshlets { list: [], vertices: Vec.with_capacity(indices.len()), triangles: Vec.with_capacity(indices.len()) }
+    if count == 0 { return out }
+    let w = prepare(points, indices, o.max_triangles)
+    let order = [i.to_u32() for i in 0..count]
+    let spots: Vec<KdNode> = Vec.with_capacity(count * 2)
+    grow(mut spots, w.cones, mut order, 0, count, 0)
+
+    let first: u64 = 0
+    let first_score = std.f32.MAX
+    for i in 0..count {
+        let score = length3(sub3(w.cones[i].p, w.corner))
+        if i == 0 || score < first_score {
+            first = i
+            first_score = score
+        }
+    }
+
+    let seeds: Vec<u32> = []
+    let now = Meshlet { vertex_offset: 0, triangle_offset: 0, vertex_count: 0, triangle_count: 0 }
+    let sum = Cone {}
+    let next_untaken: u64 = 0
+    for taken in 0..count {
+        let cone = middle(sum, now.triangle_count)
+        let best = if taken == 0 { first.to_u32() } else { neighbor(w, out, now, cone, indices, o.cone_weight) }
+        let cut = false
+        if best == NONE {
+            // No triangle beside the meshlet is left, so go on with the nearest one.
+            let distance = std.f32.MAX
+            nearest(mut spots, 0, w.cones, w.taken, cone.p, mut best, mut distance)
+            cut = now.triangle_count.to_u64() >= o.min_triangles && o.split_factor > 0.0 && distance > w.radius * o.split_factor
+        }
+        if best == NONE {
+            // The distances overflowed. meshoptimizer drops the triangles that are left.
+            while w.taken[next_untaken] { next_untaken += 1 }
+            best = next_untaken.to_u32()
+        }
+        let extra = unused(w.used, indices, best)
+        if cut || now.vertex_count.to_u64() + extra > o.max_vertices || now.triangle_count.to_u64() >= o.max_triangles {
+            // It doesn't fit, so the next meshlet can start anywhere. Seeds keep it near the ones before.
+            seeds = [s for s in seeds if !w.taken[s.to_u64()]]
+            if seeds.len() + NEW_SEEDS > MOST_SEEDS { seeds.truncate(MOST_SEEDS - NEW_SEEDS) }
+            add_seeds(mut seeds, w, out, now, indices)
+            let seed = pick_seed(seeds, w, indices)
+            if seed != NONE { best = seed }
+        }
+        if append(mut out, mut now, mut w.used, indices, best, o, cut) { sum = Cone {} }
+        take(mut w, indices, best)
+        let c = w.cones[best.to_u64()]
+        sum = Cone { p: add3(sum.p, c.p), n: add3(sum.n, c.n) }
+    }
+    out.list.push(now)
+    out
+}
+
+@overflow(wrap)
+priv fn prepare(points: [math.Vec3], indices: [u32], max_triangles: u64) -> Work {
+    let count = indices.len() / 3
+    let live = Vec.filled(points.len(), 0u32)
+    for i in indices { live[i.to_u64()] += 1 }
+    let starts = Vec.filled(points.len(), 0u32)
+    let offset: u32 = 0
+    for v in 0..points.len() {
+        starts[v] = offset
+        offset += live[v]
+    }
+    let ends = starts.clone()
+    let around = Vec.filled(indices.len(), 0u32)
+    for i in 0..indices.len() {
+        let v = indices[i].to_u64()
+        around[ends[v].to_u64()] = (i / 3).to_u32()
+        ends[v] += 1
+    }
+
+    let cones: Vec<Cone> = Vec.with_capacity(count)
+    let area: f32 = 0.0
+    let corner = math.Vec3.splat(std.f32.MAX)
+    for t in 0..count {
+        let a = points[indices[t * 3].to_u64()]
+        let b = points[indices[t * 3 + 1].to_u64()]
+        let c = points[indices[t * 3 + 2].to_u64()]
+        let n = cross3(sub3(b, a), sub3(c, a))
+        let size = length3(n)
+        let k = if size == 0.0 { 0.0f32 } else { 1.0 / size }
+        let p = math.Vec3.new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0)
+        cones.push(Cone { p, n: mul3(n, k) })
+        area += size
+        corner = math.Vec3.new(if corner.x > p.x { p.x } else { corner.x }, if corner.y > p.y { p.y } else { corner.y }, if corner.z > p.z { p.z } else { corner.z })
+    }
+    let average = area / count.to_f32() * 0.5
+    Work { cones, starts, live, around, taken: Vec.filled(count, false), used: Vec.filled(points.len(), ABSENT), corner, radius: (average * max_triangles.to_f32()).sqrt() * 0.5 }
+}
+
+priv fn middle(sum: Cone, triangles: u32) -> Cone {
+    let k = if triangles == 0 { 0.0f32 } else { 1.0 / triangles.to_f32() }
+    let size = dot3(sum.n, sum.n)
+    let j = if size == 0.0 { 0.0f32 } else { 1.0 / size.sqrt() }
+    Cone { p: mul3(sum.p, k), n: mul3(sum.n, j) }
+}
+
+// How many corners of a triangle are not in the current meshlet.
+@inline(always)
+priv fn unused(used: [i16], indices: [u32], triangle: u32) -> u64 {
+    let t = triangle.to_u64() * 3
+    let n: u64 = 0
+    for k in 0..3 { if used[indices[t + k].to_u64()] < 0 { n += 1 } }
+    n
+}
+
+// The best triangle that shares a vertex with the meshlet. What it does to the connections comes first, then how near
+// it is and how alike its direction.
+@overflow(wrap)
+priv fn neighbor(w: Work, out: Meshlets, now: Meshlet, cone: Cone, indices: [u32], cone_weight: f32) -> u32 {
+    let best = NONE
+    let best_rank: u64 = 5
+    let best_score = std.f32.MAX
+    let from = now.vertex_offset.to_u64()
+    for i in from..from + now.vertex_count.to_u64() {
+        let v = out.vertices[i].to_u64()
+        let start = w.starts[v].to_u64()
+        for j in start..start + w.live[v].to_u64() {
+            let t = w.around[j]
+            let extra = unused(w.used, indices, t)
+            let ones: u64 = 0
+            let twos: u64 = 0
+            for k in 0..3 {
+                let live = w.live[indices[t.to_u64() * 3 + k].to_u64()]
+                if live == 1 { ones += 1 }
+                if live == 2 { twos += 1 }
+            }
+            // A triangle that would be left alone costs a lot later. With two corners that have only one other
+            // triangle, taking this one leaves another alone.
+            let rank = if extra == 0 { 0 } else if ones > 0 { 1 } else if twos >= 2 { 1 + extra } else { 2 + extra }
+            if rank > best_rank { continue }
+            let c = w.cones[t.to_u64()]
+            let distance = length3(sub3(c.p, cone.p))
+            let spread = 1.0 - dot3(c.n, cone.n) * cone_weight
+            let score = (1.0 + distance / w.radius * (1.0 - cone_weight)) * if spread < 0.001 { 0.001f32 } else { spread }
+            if rank < best_rank || score < best_score {
+                best = t
+                best_rank = rank
+                best_score = score
+            }
+        }
+    }
+    best
+}
+
+// Adds a triangle, first starting a new meshlet if it doesn't fit. Returns whether it did.
+@overflow(wrap)
+priv fn append(mut out: Meshlets, mut now: Meshlet, mut used: [i16], indices: [u32], triangle: u32, o: MeshletOptions, cut: bool) -> bool {
+    let extra = unused(used, indices, triangle)
+    let full = cut || now.vertex_count.to_u64() + extra > o.max_vertices || now.triangle_count.to_u64() >= o.max_triangles
+    if full {
+        out.list.push(now)
+        for i in now.vertex_offset.to_u64()..out.vertices.len() { used[out.vertices[i].to_u64()] = ABSENT }
+        now = Meshlet { vertex_offset: out.vertices.len().to_u32(), triangle_offset: out.triangles.len().to_u32(), vertex_count: 0, triangle_count: 0 }
+    }
+    for k in 0..3 {
+        let v = indices[triangle.to_u64() * 3 + k]
+        if used[v.to_u64()] < 0 {
+            used[v.to_u64()] = now.vertex_count.to_i16()
+            out.vertices.push(v)
+            now.vertex_count += 1
+        }
+        out.triangles.push(used[v.to_u64()].to_u8())
+    }
+    now.triangle_count += 1
+    full
+}
+
+@overflow(wrap)
+priv fn take(mut w: Work, indices: [u32], triangle: u32) {
+    w.taken[triangle.to_u64()] = true
+    for k in 0..3 {
+        let v = indices[triangle.to_u64() * 3 + k].to_u64()
+        let start = w.starts[v].to_u64()
+        let end = start + w.live[v].to_u64()
+        for j in start..end {
+            if w.around[j] == triangle {
+                w.around[j] = w.around[end - 1]
+                w.live[v] -= 1
+                break
+            }
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn live_around(w: Work, indices: [u32], triangle: u32) -> u32 {
+    let t = triangle.to_u64() * 3
+    w.live[indices[t].to_u64()] + w.live[indices[t + 1].to_u64()] + w.live[indices[t + 2].to_u64()]
+}
+
+// Adds up to four triangles around the meshlet that have few others around them, nearest to the mesh's corner first.
+@overflow(wrap)
+priv fn add_seeds(mut seeds: Vec<u32>, w: Work, out: Meshlets, now: Meshlet, indices: [u32]) {
+    let ids: [u32; 4] = [NONE; 4]
+    let lives: [u32; 4] = [NONE; 4]
+    let scores: [f32; 4] = [std.f32.MAX; 4]
+    let from = now.vertex_offset.to_u64()
+    for i in from..from + now.vertex_count.to_u64() {
+        let v = out.vertices[i].to_u64()
+        let id = NONE
+        let live = NONE
+        let start = w.starts[v].to_u64()
+        for j in start..start + w.live[v].to_u64() {
+            let n = live_around(w, indices, w.around[j])
+            if n < live {
+                id = w.around[j]
+                live = n
+            }
+        }
+        if id == NONE { continue }
+        let score = length3(sub3(w.cones[id.to_u64()].p, w.corner))
+        for k in 0..NEW_SEEDS {
+            if live < lives[k] || (live == lives[k] && score <= scores[k]) {
+                ids[k] = id
+                lives[k] = live
+                scores[k] = score
+                break
+            }
+        }
+    }
+    for k in 0..NEW_SEEDS { if ids[k] != NONE { seeds.push(ids[k]) } }
+}
+
+priv fn pick_seed(seeds: [u32], w: Work, indices: [u32]) -> u32 {
+    let best = NONE
+    let best_live = NONE
+    let best_score = std.f32.MAX
+    for s in seeds {
+        let live = live_around(w, indices, s)
+        let score = length3(sub3(w.cones[s.to_u64()].p, w.corner))
+        if live < best_live || (live == best_live && score < best_score) {
+            best = s
+            best_live = live
+            best_score = score
+        }
+    }
+    best
+}
+
+priv fn axis_of(p: math.Vec3, axis: u8) -> f32 { if axis == 0 { p.x } else if axis == 1 { p.y } else { p.z } }
+
+priv fn leaf(mut spots: Vec<KdNode>, ids: [u32]) {
+    for i in 0..ids.len() { spots.push(KdNode { index: ids[i], skip: if i == 0 { ids.len().to_u32() } else { 1 } }) }
+}
+
+// Splits at the mean of the axis along which the points differ most (Wald and Havran, On building fast kd-Trees for Ray
+// Tracing, and on doing that in O(N log N), 2006).
+@overflow(wrap)
+priv fn grow(mut spots: Vec<KdNode>, cones: [Cone], mut ids: [u32], from: u64, to: u64, depth: u32) {
+    let count = to - from
+    if count <= LEAF_SIZE {
+        leaf(mut spots, ids[from..to])
+        return
+    }
+    let mean = math.Vec3.ZERO
+    let vary = math.Vec3.ZERO
+    let seen: f32 = 1.0
+    for i in from..to {
+        let p = cones[ids[i].to_u64()].p
+        let k = 1.0 / seen
+        let d = sub3(p, mean)
+        mean = add3(mean, mul3(d, k))
+        let e = sub3(p, mean)
+        vary = math.Vec3.new(vary.x + d.x * e.x, vary.y + d.y * e.y, vary.z + d.z * e.z)
+        seen += 1.0
+    }
+    let axis: u8 = if vary.x >= vary.y && vary.x >= vary.z { 0 } else if vary.y >= vary.z { 1 } else { 2 }
+    let split = axis_of(mean, axis)
+    let middle = from
+    for i in from..to {
+        let id = ids[i]
+        ids[i] = ids[middle]
+        ids[middle] = id
+        if axis_of(cones[id.to_u64()].p, axis) < split { middle += 1 }
+    }
+    let left = middle - from
+    if left <= LEAF_SIZE / 2 || left >= count - LEAF_SIZE / 2 || depth >= DEEPEST {
+        leaf(mut spots, ids[from..to])
+        return
+    }
+    let at = spots.len()
+    spots.push(KdNode { split, axis })
+    grow(mut spots, cones, mut ids, from, middle, depth + 1)
+    spots[at].skip = (spots.len() - at - 1).to_u32()
+    grow(mut spots, cones, mut ids, middle, to, depth + 1)
+}
+
+// The triangle nearest to `p` that is not taken, if it is nearer than `limit`.
+priv fn nearest(mut spots: [KdNode], at: u64, cones: [Cone], taken: [bool], p: math.Vec3, mut best: u32, mut limit: f32) {
+    let spot = spots[at]
+    if spot.skip == 0 { return }
+    if spot.axis == 3 {
+        let empty = true
+        for i in at..at + spot.skip.to_u64() {
+            let id = spots[i].index
+            if taken[id.to_u64()] { continue }
+            empty = false
+            let distance = length3(sub3(cones[id.to_u64()].p, p))
+            if distance < limit {
+                best = id
+                limit = distance
+            }
+        }
+        if empty { spots[at].skip = 0 }
+        return
+    }
+    let delta = axis_of(p, spot.axis) - spot.split
+    let low = at + 1
+    let high = low + spot.skip.to_u64()
+    if spots[low].skip == 0 && spots[high].skip == 0 { spots[at].skip = 0 }
+    let (near, far) = if delta <= 0.0 { (low, high) } else { (high, low) }
+    nearest(mut spots, near, cones, taken, p, mut best, mut limit)
+    if delta.abs() <= limit { nearest(mut spots, far, cones, taken, p, mut best, mut limit) }
+}
+
+priv const DIAGONAL: f32 = 0.57735026
+priv const AXES: [math.Vec3; 7] = [
+    math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    math.Vec3 { x: DIAGONAL, y: DIAGONAL, z: DIAGONAL }
+    math.Vec3 { x: -DIAGONAL, y: DIAGONAL, z: DIAGONAL }
+    math.Vec3 { x: DIAGONAL, y: -DIAGONAL, z: DIAGONAL }
+    math.Vec3 { x: DIAGONAL, y: DIAGONAL, z: -DIAGONAL }
+]
+
+// A sphere around `count` points, a little larger than the smallest one. It starts with the two points farthest apart
+// along one of the first `axes` axes, and grows to hold the others (Ritter, An Efficient Bounding Sphere, 1990; Larsson,
+// Fast and Tight Fitting Bounding Spheres, 2008).
+@inline(always)
+priv fn sphere(count: u64, axes: u64, point: u64 -> math.Vec3) -> (math.Vec3, f32) {
+    let low = [math.Vec3.ZERO; 7]
+    let high = [math.Vec3.ZERO; 7]
+    let least = [std.f32.MAX; 7]
+    let most = [-std.f32.MAX; 7]
+    let center = math.Vec3.ZERO
+    let radius: f32 = 0.0
+    // The second round is for growing. `point` may only be called from one place.
+    for i in 0..count * 2 {
+        let p = point(if i < count { i } else { i - count })
+        if i < count {
+            for k in 0..axes {
+                let along = AXES[k].x * p.x + AXES[k].y * p.y + AXES[k].z * p.z
+                if along < least[k] {
+                    least[k] = along
+                    low[k] = p
+                }
+                if along > most[k] {
+                    most[k] = along
+                    high[k] = p
+                }
+            }
+            if i + 1 < count { continue }
+            let widest: u64 = 0
+            let width: f32 = 0.0
+            for k in 0..axes {
+                let d = length3(sub3(high[k], low[k]))
+                if d > width {
+                    width = d
+                    widest = k
+                }
+            }
+            let across = sub3(high[widest], low[widest])
+            let d = length3(across)
+            center = add3(low[widest], mul3(across, if d > 0.0 { d / (2.0 * d) } else { 0.0f32 }))
+            radius = width / 2.0
+        } else {
+            let away = sub3(p, center)
+            let d = length3(away)
+            if d > radius {
+                center = add3(center, mul3(away, if d > 0.0 { (d - radius) / (2.0 * d) } else { 0.0f32 }))
+                radius = (radius + d) / 2.0
+            }
+        }
+    }
+    (center, radius)
+}
+
+priv fn bounds_of(vertices: [u32], triangles: [u8], points: [math.Vec3]) -> Bounds {
+    let zero = math.Vec3.ZERO
+    let out = Bounds { center: zero, radius: 0.0, cone_apex: zero, cone_axis: zero, cone_cutoff: 0.0 }
+    // The planes of the triangles.
+    let normals = [zero; 512]
+    let offsets = [0.0f32; 512]
+    let count: u64 = 0
+    for t in 0..triangles.len() / 3 {
+        let a = points[vertices[triangles[t * 3].to_u64()].to_u64()]
+        let b = points[vertices[triangles[t * 3 + 1].to_u64()].to_u64()]
+        let c = points[vertices[triangles[t * 3 + 2].to_u64()].to_u64()]
+        let n = cross3(sub3(b, a), sub3(c, a))
+        let size = length3(n)
+        if size == 0.0 { continue }
+        normals[count] = math.Vec3.new(n.x / size, n.y / size, n.z / size)
+        offsets[count] = -dot3(normals[count], a)
+        count += 1
+    }
+    if count == 0 { return out }
+    let (center, radius) = sphere(vertices.len(), 7) { i => points[vertices[i].to_u64()] }
+    out.center = center
+    out.radius = radius
+    // The middle of the normals, taken as points, is the best axis for the cone.
+    let (toward, _) = sphere(count, 3) { i => normals[i] }
+    let size = length3(toward)
+    let axis = mul3(toward, if size == 0.0 { 0.0f32 } else { 1.0 / size })
+    let widest: f32 = 1.0
+    for i in 0..count {
+        let d = dot3(normals[i], axis)
+        if d < widest { widest = d }
+    }
+    // Wider than about 168 degrees is of no use.
+    if widest <= 0.1 {
+        out.cone_cutoff = 1.0
+        return out
+    }
+    // Move the apex back along the axis until it is behind every triangle.
+    let back: f32 = 0.0
+    for i in 0..count {
+        let t = (dot3(out.center, normals[i]) + offsets[i]) / dot3(axis, normals[i])
+        if t > back { back = t }
+    }
+    out.cone_apex = sub3(out.center, mul3(axis, back))
+    out.cone_axis = axis
+    out.cone_cutoff = (1.0 - widest * widest).sqrt()
+    out
+}
+
+// Puts triangles that share an edge with one of the last three next, and the vertices in the order they are used.
+@overflow(wrap)
+priv fn reorder(mut vertices: [u32], mut triangles: [u8]) {
+    // When each vertex was last used. The numbers wrap, as in meshoptimizer.
+    let times_used: [u8; 256] = [0u8; 256]
+    let now: u8 = 128
+    let count = triangles.len() / 3
+    for i in 0..count {
+        let next = i
+        let best: i64 = -1
+        for j in i..count {
+            let recent: i64 = 0
+            for k in 0..3 { if now - times_used[triangles[j * 3 + k].to_u64()] < 3 { recent += 1 } }
+            if recent > best {
+                next = j
+                best = recent
+            }
+            if recent >= 2 { break }
+        }
+        let corners = [triangles[next * 3], triangles[next * 3 + 1], triangles[next * 3 + 2]]
+        for back in 0..(next - i) * 3 { triangles[next * 3 + 2 - back] = triangles[next * 3 - 1 - back] }
+        now += 1
+        for k in 0..3 {
+            triangles[i * 3 + k] = corners[k]
+            times_used[corners[k].to_u64()] = now
+        }
+    }
+    let places: [i16; 256] = [ABSENT; 256]
+    let order: [u32; 256] = [0u32; 256]
+    let used: u64 = 0
+    for i in 0..triangles.len() {
+        let v = triangles[i].to_u64()
+        if places[v] < 0 {
+            places[v] = used.to_i16()
+            order[used] = vertices[v]
+            used += 1
+        }
+        triangles[i] = places[v].to_u8()
+    }
+    for i in 0..used { vertices[i] = order[i] }
+}
+
+// In this order of operations, the rounding is that of meshoptimizer.
+priv fn sub3(a: math.Vec3, b: math.Vec3) -> math.Vec3 { math.Vec3.new(a.x - b.x, a.y - b.y, a.z - b.z) }
+priv fn add3(a: math.Vec3, b: math.Vec3) -> math.Vec3 { math.Vec3.new(a.x + b.x, a.y + b.y, a.z + b.z) }
+priv fn mul3(a: math.Vec3, k: f32) -> math.Vec3 { math.Vec3.new(a.x * k, a.y * k, a.z * k) }
+priv fn dot3(a: math.Vec3, b: math.Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+priv fn length3(a: math.Vec3) -> f32 { dot3(a, a).sqrt() }
+priv fn cross3(a: math.Vec3, b: math.Vec3) -> math.Vec3 { math.Vec3.new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }

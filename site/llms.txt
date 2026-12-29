@@ -1,10 +1,10 @@
 # blood-meshoptimizer
 
-> A Blood (blood-lang.org) port of meshoptimizer: mesh simplification (decimation), levels of detail (LOD), vertex cache, overdraw and vertex fetch optimization, and merging of duplicate vertices.
+> A Blood (blood-lang.org) port of meshoptimizer: mesh simplification (decimation), levels of detail (LOD), vertex cache, overdraw and vertex fetch optimization, meshlets, and merging of duplicate vertices.
 
-Use it when Blood code needs a triangle mesh with fewer triangles, a chain of LODs, an indexed mesh from triangle soup such as STL, or a mesh that renders faster. It works on any vertex layout, with normals, colors and texture coordinates. It is written in Blood and needs no capabilities or FFI.
+Use it when Blood code needs a triangle mesh with fewer triangles, a chain of LODs, meshlets for mesh shaders or cluster culling, an indexed mesh from triangle soup such as STL, or a mesh that renders faster. It works on any vertex layout, with normals, colors and texture coordinates. It is written in Blood and needs no capabilities or FFI.
 
-It does not make meshlets or triangle strips, compress meshes, read or write model files, or render. To make meshes from polygons, use blood-earcut. For raycasts, picking and collision tests, use bloodvh.
+It does not make triangle strips, compress or decompress meshes (blood-meshopt decodes them), read or write model files, or render. To make meshes from polygons, use blood-earcut. For raycasts, picking and collision tests, use bloodvh.
 
 {install}
 `blood map --sig 'blood_meshoptimizer.*'` lists the API. `blood show --docs blood_meshoptimizer.simplify` prints the docs of one function.

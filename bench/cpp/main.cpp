@@ -108,6 +108,15 @@ static void time_all(int argc, char** argv)
 			return n ? t.indices.size() / 3 : 0;
 		});
 	}
+	if (on("meshlets")) report("meshlets", 9, [&](vector<u32>& out) {
+		vector<meshopt_Meshlet> list(meshopt_buildMeshletsBound(t.indices.size(), 64, 126));
+		vector<u32> own(t.indices.size());
+		vector<unsigned char> corners(t.indices.size());
+		list.resize(meshopt_buildMeshlets(list.data(), own.data(), corners.data(), t.indices.data(), t.indices.size(), t.vertices.data(), t.count(), 12, 64, 126, 0));
+		out.clear();
+		for (const meshopt_Meshlet& m : list) for (size_t k = 0; k < m.triangle_count * 3; ++k) out.push_back(own[m.vertex_offset + corners[m.triangle_offset + k]]);
+		return out.size() / 3;
+	});
 	if (on("weld"))
 	{
 		// Three separate vertices per triangle, as in an STL file.
@@ -172,6 +181,32 @@ static void same()
 		meshopt_VertexFetchStatistics f = meshopt_analyzeVertexFetch(last.data(), indices, vertices, width * 4);
 		u32 stats[6] = {c.vertices_transformed, c.warps_executed, bits(c.acmr), bits(c.atvr), f.bytes_fetched, bits(f.overfetch)};
 		put(stats, 6);
+		// Meshlets, with limits that differ from case to case.
+		size_t max_vertices = 3 + (vertices * 7 + target / 3) % 62, max_triangles = 1 + (indices / 3 + target / 3 * 5) % 126;
+		vector<meshopt_Meshlet> list(meshopt_buildMeshletsBound(indices, max_vertices, 1));
+		vector<u32> own(indices + 1);
+		vector<unsigned char> corners(indices + 1);
+		list.resize(meshopt_buildMeshletsFlex(list.data(), own.data(), corners.data(), index, indices, data, vertices, width * 4, max_vertices, 1, max_triangles, float(vertices % 3) * 0.5f, float(target / 3 % 3)));
+		vector<u32> shapes;
+		for (int round = 0; round < 2; ++round)
+		{
+			size_t used = 0, filled = 0;
+			vector<u32> sizes;
+			for (meshopt_Meshlet& m : list)
+			{
+				if (round) meshopt_optimizeMeshlet(&own[m.vertex_offset], &corners[m.triangle_offset], m.triangle_count, m.vertex_count);
+				for (u32 x : {m.vertex_offset, m.triangle_offset, m.vertex_count, m.triangle_count}) sizes.push_back(x);
+				used = m.vertex_offset + m.vertex_count, filled = m.triangle_offset + m.triangle_count * 3;
+				if (!round) continue;
+				meshopt_Bounds b = meshopt_computeMeshletBounds(&own[m.vertex_offset], &corners[m.triangle_offset], m.triangle_count, data, vertices, width * 4);
+				for (float x : {b.center[0], b.center[1], b.center[2], b.radius, b.cone_apex[0], b.cone_apex[1], b.cone_apex[2], b.cone_axis[0], b.cone_axis[1], b.cone_axis[2], b.cone_cutoff}) shapes.push_back(bits(x));
+			}
+			put(sizes.data(), sizes.size());
+			put(own.data(), used);
+			vector<u32> wide(corners.begin(), corners.begin() + filled);
+			put(wide.data(), filled);
+		}
+		put(shapes.data(), shapes.size());
 	}
 	FILE* f = fopen("bench/data/cases.cpp", "wb");
 	fwrite(out.data(), 4, out.size(), f);

@@ -1,10 +1,11 @@
 # Plan
 
-0.1.0 is a port of the simplification, reordering and vertex merging of meshoptimizer 1.3.
+0.1 is a port of the simplification, reordering, vertex merging and meshlets of meshoptimizer 1.3.
 
 ## Not ported yet
 
-- Meshlets, their bounds, and partitioning into clusters
+- `buildMeshletsScan`, `buildMeshletsSpatial`, `optimizeMeshletLevel` above 0, bounds of clusters and spheres outside
+  meshlets, the 8-bit normal cone, and partitioning into clusters
 - Triangle strips
 - Index, vertex and meshlet compression, vertex filters and quantization
 - The options `Sparse`, `Regularize`, `RegularizeLight`, `PreserveFolds` and `ErrorClamped`, and the vertex flag
@@ -22,7 +23,6 @@
 
 - Catch up with the C++ on small meshes, vertex cache, overdraw and vertex fetch optimization.
 - Simplify many meshes on several threads, with one `Simplifier` each.
-- Meshlets.
 
 ## Not planned
 

@@ -88,6 +88,29 @@ test "the examples for ordering" {
     assert new_points[new_indices[7].to_u64()] == points[indices[7].to_u64()]
 }
 
+priv fn send(vertices: [u32], triangles: [u8], bounds: blood_meshoptimizer.Bounds) needs { std.test.Asserts } {
+    assert bounds.radius > 0.0 && triangles.len() % 3 == 0
+    for i in triangles { assert i.to_u64() < vertices.len() }
+}
+
+test "the examples for meshlets" {
+    let mesh = bumps(20)
+    let points = mesh.points
+    let indices = mesh.indices
+    {
+        let split = blood_meshoptimizer.build_meshlets(points, indices)?
+        for i in 0..split.list.len() {
+            let bounds = split.bounds(i, points)
+            send(split.vertices_of(i), split.triangles_of(i), bounds)
+        }
+        split.optimize()
+        assert split.triangles.len() == indices.len()
+    }
+    let options = blood_meshoptimizer.MeshletOptions { max_triangles: 96, cone_weight: 0.25 }
+    let split = blood_meshoptimizer.build_meshlets(points, indices, options)?
+    assert split.list.len() > 8
+}
+
 test "the examples for welding" {
     let mesh = bumps(10)
     let corners = [mesh.points[i.to_u64()] for i in mesh.indices]
