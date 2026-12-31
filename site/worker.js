@@ -85,13 +85,15 @@ function draw(blood, scene, now) {
   scene.stale = false;
 }
 
-const blood = await loading;
-(function frame() {
-  const started = performance.now();
-  for (const scene of scenes) {
-    if (!scene || scene.broken) continue;
-    // One broken scene must not stop the others.
-    try { draw(blood, scene, started); } catch (error) { scene.broken = true; console.error(error); }
-  }
-  setTimeout(frame, Math.max(4, FRAME - (performance.now() - started)));
-})();
+// Not a top-level await, so that the worker takes messages as soon as it has loaded.
+loading.then((blood) => {
+  (function frame() {
+    const started = performance.now();
+    for (const scene of scenes) {
+      if (!scene || scene.broken) continue;
+      // One broken scene must not stop the others.
+      try { draw(blood, scene, started); } catch (error) { scene.broken = true; console.error(error); }
+    }
+    setTimeout(frame, Math.max(4, FRAME - (performance.now() - started)));
+  })();
+});
